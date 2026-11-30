@@ -22,11 +22,18 @@ dependencies:
     source:
       type: idf
     version: 6.1.0
+  spi_acceleration:
+    dependencies: []
+    source:
+      path: local_component/spi_acceleration
+      type: local
+    version: '*'
 direct_dependencies:
 - cherry-embedded/cherryusb
 - cherryrb
 - cmsis-dap
 - idf
-manifest_hash: 9e4888361328de06107bfa400c5faa02bcf2aca445a2e858c315f328a98c4c07
+- spi_acceleration
+manifest_hash: 7348ade54d1cac0e93f0803e43d479319657443e4e4e87c87437006ec75091ce
 target: esp32s31
 version: 3.0.0

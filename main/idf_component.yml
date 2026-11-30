@@ -8,3 +8,5 @@ dependencies:
     path: ../local_component/cherryrb
   cmsis-dap:
     path: ../local_component/cmsis-dap
+  spi_acceleration:
+    path: ../local_component/spi_acceleration
