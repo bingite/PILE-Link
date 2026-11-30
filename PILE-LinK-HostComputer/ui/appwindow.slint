@@ -1,0 +1,172 @@
+// PILE-Link 上位机主界面（Slint 描述）
+// 布局：设备状态 / 固件版本 / 工作模式 / 目标电压 / 目标复位 / 日志。
+// 状态由 Rust 侧更新，用户操作经回调回传 Rust 侧处理。
+
+import {
+    Button,
+    GroupBox,
+    LineEdit,
+    RadioGroup,
+    TextEdit,
+} from "std-widgets.slint";
+
+export component AppWindow inherits Window {
+    title: "PILE-Link 上位机";
+    preferred-width: 440px;
+    preferred-height: 620px;
+    min-width: 440px;
+    max-width: 440px;
+    min-height: 620px;
+    max-height: 620px;
+
+    // 设备状态文本（Rust 侧更新：未连接 / 已连接 / 重启中）
+    in property <string> device-state: "未连接";
+    // 是否已连接（控制状态文字颜色）
+    in-out property <bool> connected: false;
+    // 固件版本与当前工作模式
+    in property <string> fw-version: "--";
+    // 工作模式单选（互斥由 toggled 回调维护）
+    in-out property <bool> mode-dap: true;
+    in-out property <bool> mode-ft: false;
+    // 目标电压设定输入与实测显示
+    in-out property <string> voltage-input: "3300";
+    in property <string> voltage-meas: "实测：-- mV";
+    // 日志内容（Rust 侧追加）
+    in-out property <string> log-text;
+
+    callback connect-clicked();
+    callback disconnect-clicked();
+    callback apply-mode-clicked();
+    callback set-voltage-clicked();
+    callback reset-low-clicked();
+    callback reset-high-clicked();
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+
+        // 设备状态行
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: "设备状态：";
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.device-state;
+                vertical-alignment: center;
+                color: root.connected ? #1a7f37 : #cf222e;
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+            Button {
+                text: "连接";
+                clicked => { root.connect-clicked(); }
+            }
+            Button {
+                text: "断开";
+                clicked => { root.disconnect-clicked(); }
+            }
+        }
+
+        // 固件版本行
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: "固件版本：";
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.fw-version;
+                vertical-alignment: center;
+            }
+        }
+
+        // 工作模式
+        GroupBox {
+            title: "工作模式";
+            VerticalLayout {
+                spacing: 6px;
+                RadioGroup {
+                    RadioButton {
+                        text: "DAP-LINK (CMSIS-DAP)";
+                        checked <=> root.mode-dap;
+                    }
+                    RadioButton {
+                        text: "FT2232H (FTDI JTAG)";
+                        checked <=> root.mode-ft;
+                    }
+                }
+                HorizontalLayout {
+                    Button {
+                        text: "切换模式（设备将重启）";
+                        clicked => { root.apply-mode-clicked(); }
+                    }
+                }
+            }
+        }
+
+        // 目标电压
+        GroupBox {
+            title: "目标电压";
+            VerticalLayout {
+                spacing: 6px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "电压 (mV)：";
+                        vertical-alignment: center;
+                    }
+                    LineEdit {
+                        text <=> root.voltage-input;
+                        width: 90px;
+                    }
+                    Button {
+                        text: "设置";
+                        clicked => { root.set-voltage-clicked(); }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        text: root.voltage-meas;
+                        vertical-alignment: center;
+                    }
+                }
+                Text {
+                    text: "缓冲 B 电压 = 2 × DAC";
+                    font-size: 11px;
+                    color: #808080;
+                }
+            }
+        }
+
+        // 目标复位
+        GroupBox {
+            title: "目标复位";
+            HorizontalLayout {
+                spacing: 8px;
+                Button {
+                    text: "按下复位";
+                    clicked => { root.reset-low-clicked(); }
+                }
+                Button {
+                    text: "释放复位";
+                    clicked => { root.reset-high-clicked(); }
+                }
+            }
+        }
+
+        // 日志
+        Text {
+            text: "日志";
+        }
+        TextEdit {
+            text <=> root.log-text;
+            read-only: true;
+            vertical-stretch: 1;
+            min-height: 120px;
+        }
+    }
+}

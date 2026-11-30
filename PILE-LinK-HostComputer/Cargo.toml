@@ -1,0 +1,25 @@
+[package]
+name = "pile-link-host"
+version = "0.1.0"
+edition = "2021"
+description = "PILE-Link 复合 USB 调试器上位机配置工具（WinUSB vendor 接口，Slint GUI）"
+build = "build.rs"
+
+[dependencies]
+slint = "1"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Usb",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Threading",
+] }
+
+[build-dependencies]
+slint-build = "1"
+
+[profile.release]
+strip = true
+lto = true
