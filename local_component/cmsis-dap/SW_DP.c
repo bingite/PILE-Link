@@ -103,11 +103,10 @@ uint8_t  SWD_Transfer(uint32_t request, uint32_t *data) {
   uint8_t  tx_buf[8];                       /* 发送组包缓冲区（LSB 先发格式） */
   uint8_t  rx_buf[8];                       /* 接收解包缓冲区（LSB 先发格式） */
   uint32_t ack;                             /* ACK[2:0] 应答 */
-  uint32_t val;                             /* 数据暂存 */
+  uint32_t val = 0U;                        /* 数据暂存 */
   uint32_t parity;                          /* 奇偶校验值 */
   uint32_t cnt;                             /* 循环计数 */
-  uint32_t stream;                          /* ACK 阶段接收位流 */
-  uint64_t dstream;                         /* 数据阶段接收位流 */
+  uint64_t dstream=0;                         /* 数据阶段接收位流 */
   //SWD_DBG("turnaround=%u", DAP_Data.swd_conf.turnaround);
   /* ---- 组包 8 位请求：Start(1) + APnDP + RnW + A2 + A3 + Parity + Stop(0) + Park(1)
    *      LSB 先发，故 Start 位于 bit0 ---- */
@@ -120,26 +119,13 @@ uint8_t  SWD_Transfer(uint32_t request, uint32_t *data) {
   /* ---- 阶段1：发送 8 位请求（TX 设备，主机驱动方向，全局拍 0~7） ---- */
   spi_acc_swd_write(8U, tx_buf);
 
-  /* ---- 阶段2：读取 ACK（RX 设备，CS 自动切换目标驱动方向） ---- */
-  /* 读请求：已实测该目标 ACK 位于全局拍 8~10（等效 turnaround=0），
-    * 固定读 3 拍，与观测时序逐拍对齐，无冗余拍 */
-  spi_acc_swd_read(3U, rx_buf);
-  stream = (uint32_t)rx_buf[0];
-  ack = (stream) & 0x07U;
-  // ack = (ack >>2) | (ack & (0x1<<1)) | ((ack<<2) & (0x1<<2));
-  SWD_DBG("req=0x%02X ack=%u raw=%02X", (unsigned)tx_buf[0], (unsigned)ack,
-          (unsigned)rx_buf[0]);
-
-
-  if (ack == DAP_TRANSFER_OK) {
-    /* OK 应答：继续数据相位 */
-    if (request & DAP_TRANSFER_RnW) {
-      /* ---- 读数据：RX 事务固定 33 拍（全局拍 11~43），
-       *      目标 ACK 后无 turnaround 立即驱动 32 位数据 + 1 位奇偶 ---- */
-      dstream = 0U;
-      spi_acc_swd_read(34U, rx_buf);
-      for (uint32_t i = 0U; i < 5U; i++) {
-        dstream |= (uint64_t)rx_buf[i] << (8U * i);
+  if (request & DAP_TRANSFER_RnW){
+    spi_acc_swd_read((3+32+1+1), rx_buf);
+    SWD_DBG("rd = 0x%02X ; rx_buf=0x%02X 0x%02X 0x%02X 0x%02X 0x%02X",(unsigned)request, (unsigned)rx_buf[0],(unsigned)rx_buf[1],(unsigned)rx_buf[2],(unsigned)rx_buf[3],(unsigned)rx_buf[4]);
+    ack = rx_buf[0] & 0x07U;
+    SWD_DBG("ack=%u", (unsigned)ack);
+    for (uint32_t i = 0U; i < 5U; i++) {
+        dstream |= (uint64_t)rx_buf[i] << (8U * i - 3);
       }
       val = (uint32_t)dstream;              /* 32 位数据 */
       parity = __builtin_popcount(val);     /* 数据位 1 的个数 */
@@ -149,11 +135,15 @@ uint8_t  SWD_Transfer(uint32_t request, uint32_t *data) {
       if (data) {
         *data = val;
       }
-      SWD_DBG("rd val=0x%08X ", (unsigned)val);
-    } else {
-      /* ---- 写数据：TX 设备主机驱动 33 位（32 数据 + 1 奇偶），
-       *      ACK 事务结束于全局拍 10，主机数据从拍 11 起，
-       *      恰好落进目标采样窗口（目标 ACK 后无 turnaround） ---- */
+    SWD_DBG("val=0x%08X ", (unsigned)val);
+  }
+  else{
+    spi_acc_swd_read(3, rx_buf);
+    SWD_DBG("rd = 0x%02X ; rx_buf=0x%02X",(unsigned)request, (unsigned)rx_buf[0]);
+    ack = rx_buf[0] & 0x07U;
+    SWD_DBG("ack=%u", (unsigned)ack);
+    if (ack == DAP_TRANSFER_OK) {
+      /* OK 应答：继续数据相位 */
       val = *data;
       parity = __builtin_popcount(val) & 1U; /* 偶校验位 */
       uint64_t frame = (uint64_t)val | ((uint64_t)parity << 32);
@@ -162,13 +152,21 @@ uint8_t  SWD_Transfer(uint32_t request, uint32_t *data) {
       tx_buf[2] = (uint8_t)((frame >> 16) & 0xFFU);
       tx_buf[3] = (uint8_t)((frame >> 24) & 0xFFU);
       tx_buf[4] = (uint8_t)((frame >> 32) & 0xFFU);
-      SWD_DBG("wr val=0x%08X ", (unsigned)val);
-      spi_acc_swd_write(33U, tx_buf);
+
     }
-    /* Capture Timestamp */
-    if (request & DAP_TRANSFER_TIMESTAMP) {
-      DAP_Data.timestamp = TIMESTAMP_GET();
+    else{
+      tx_buf[0] = 0x00U;
+      tx_buf[1] = 0x00U;
+      tx_buf[2] = 0x00U;
+      tx_buf[3] = 0x00U;
+      tx_buf[4] = 0x00U;
     }
+    SWD_DBG("wr val=0x%08X ", (unsigned)val);
+    spi_acc_swd_write(33U, tx_buf);
+
+  }
+
+  if (ack == DAP_TRANSFER_OK) {
     /* Idle cycles：发送 idle_cycles 个 SWDIO=0 的时钟周期（按 64 位分片） */
     cnt = DAP_Data.transfer.idle_cycles;
     while (cnt > 0U) {
@@ -184,29 +182,8 @@ uint8_t  SWD_Transfer(uint32_t request, uint32_t *data) {
       spi_acc_swd_write(n, tx_buf);
       cnt -= n;
     }
-    /* 说明：SPI MOSI 空闲时保持最后发送电平，SWD 目标仅在 SWCLK 边沿采样，
-     * 事务间空闲电平不影响协议时序 */
-    return ((uint8_t)ack);
   }
-
-  /* ---- WAIT / FAULT / 协议错误：补齐数据相位时钟（33 拍）后返回，
-   *      避免目标仍在驱动时主机缓冲器提前使能造成总线冲突 ---- */
-  if ( ((ack == DAP_TRANSFER_WAIT) || (ack == DAP_TRANSFER_FAULT)) && (request & DAP_TRANSFER_RnW)) {
-    /* 读方向：RX 设备补拍（缓冲器关闭，主机 HiZ） */
-    spi_acc_swd_read(34U, rx_buf);
-    return ((uint8_t)ack);
-  } else {
-    /* 写方向：TX 设备补发全 0 时钟（目标按数据采样后丢弃） */
-    tx_buf[0] = 0x00U;
-    tx_buf[1] = 0x00U;
-    tx_buf[2] = 0x00U;
-    tx_buf[3] = 0x00U;
-    tx_buf[4] = 0x00U;
-    spi_acc_swd_write(33U, tx_buf);
-    return ((uint8_t)ack);
-  }
-    spi_acc_swd_read(34U, rx_buf);
-    return ((uint8_t)ack);
+  return ((uint8_t)ack);
 }
 
 
