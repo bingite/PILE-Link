@@ -117,7 +117,7 @@ void spi_acc_swd_init(void)
     // 配置SPI2 TX设备参数
     spi_device_interface_config_t dev_tx_config = {
         .clock_source = SPI_CLK_SRC_DEFAULT,
-        .clock_speed_hz = 1 * 1000 * 1000,  // 1MHz（固定时钟，暂不支持 DAP_SWJ_Clock 调速）
+        .clock_speed_hz = 20 * 1000,  // 1MHz（固定时钟，暂不支持 DAP_SWJ_Clock 调速）
         .address_bits = 0,                   // 无地址位
         .mode = 3,                           // SPI模式0
         //.spics_io_num = NULL,                // 无CS引脚
@@ -135,7 +135,7 @@ void spi_acc_swd_init(void)
     // 配置SPI2 RX设备参数
     spi_device_interface_config_t dev_rx_config = {
         .clock_source = SPI_CLK_SRC_DEFAULT,
-        .clock_speed_hz = 1 * 1000 * 1000,  // 1MHz（固定时钟，暂不支持 DAP_SWJ_Clock 调速）
+        .clock_speed_hz = 20 * 1000,  // 1MHz（固定时钟，暂不支持 DAP_SWJ_Clock 调速）
         .address_bits = 0,                   // 无地址位
         .mode = 3,                           // SPI模式0
         .spics_io_num = SWD_TX_SWDIO_CTL_PIN,                // CS引脚（兼作SWDIO方向切换）

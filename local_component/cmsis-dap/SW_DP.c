@@ -124,9 +124,10 @@ uint8_t  SWD_Transfer(uint32_t request, uint32_t *data) {
     SWD_DBG("rd = 0x%02X ; rx_buf=0x%02X 0x%02X 0x%02X 0x%02X 0x%02X",(unsigned)request, (unsigned)rx_buf[0],(unsigned)rx_buf[1],(unsigned)rx_buf[2],(unsigned)rx_buf[3],(unsigned)rx_buf[4]);
     ack = rx_buf[0] & 0x07U;
     SWD_DBG("ack=%u", (unsigned)ack);
-    for (uint32_t i = 0U; i < 5U; i++) {
+    dstream |= (uint64_t)rx_buf[0] >> 3;              /* 首字节:丢掉 ACK 3 位 */
+    for (uint32_t i = 1U; i < 5U; i++) {
         dstream |= (uint64_t)rx_buf[i] << (8U * i - 3);
-      }
+    }
       val = (uint32_t)dstream;              /* 32 位数据 */
       parity = __builtin_popcount(val);     /* 数据位 1 的个数 */
       if ((parity ^ (uint32_t)((dstream >> 32U) & 1U)) & 1U) {
@@ -168,7 +169,7 @@ uint8_t  SWD_Transfer(uint32_t request, uint32_t *data) {
 
   if (ack == DAP_TRANSFER_OK) {
     /* Idle cycles：发送 idle_cycles 个 SWDIO=0 的时钟周期（按 64 位分片） */
-    cnt = DAP_Data.transfer.idle_cycles;
+    cnt = DAP_Data.transfer.idle_cycles+32+1;
     while (cnt > 0U) {
       uint32_t n = (cnt > 64U) ? 64U : cnt;
       tx_buf[0] = 0x00U;
