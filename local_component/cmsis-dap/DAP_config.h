@@ -32,6 +32,7 @@
 #include "esp_timer.h"
 #include "hal/gpio_ll.h"
 #include "soc/gpio_struct.h"
+#include "spi_acceleration.h"
 
 #ifndef __STATIC_INLINE
 #define __STATIC_INLINE static inline
@@ -339,10 +340,7 @@ GPIO14 采样），避免输出缓冲器与目标驱动冲突。
  */
 __STATIC_INLINE void dap_pin_output_setup(uint32_t pin)
 {
-    gpio_ll_pulldown_dis(&GPIO, pin);
-    gpio_ll_pullup_dis(&GPIO, pin);
-    gpio_ll_input_disable(&GPIO, pin);
-    gpio_ll_output_enable(&GPIO, pin);
+
 }
 
 /**
@@ -352,10 +350,7 @@ __STATIC_INLINE void dap_pin_output_setup(uint32_t pin)
  */
 __STATIC_INLINE void dap_pin_input_setup(uint32_t pin)
 {
-    gpio_ll_pulldown_dis(&GPIO, pin);
-    gpio_ll_pullup_dis(&GPIO, pin);
-    gpio_ll_output_disable(&GPIO, pin);
-    gpio_ll_input_enable(&GPIO, pin);
+
 }
 
 /** Setup JTAG I/O pins: TCK, TMS, TDI, TDO, nTRST, and nRESET.
@@ -365,21 +360,8 @@ Configures the DAP Hardware I/O pins for JTAG mode:
 */
 __STATIC_INLINE void PORT_JTAG_SETUP(void)
 {
-    /* nRESET(GPIO8) / CONNECTED LED(GPIO13) 已由 hardware_init 配置为输出并保留，
-     * 此处仅配置 JTAG 专用引脚 */
-    dap_pin_output_setup(DAP_PIN_SWCLK_TCK);
-    dap_pin_output_setup(DAP_PIN_SWDIO_TMS);
-    dap_pin_output_setup(DAP_PIN_TDI);
-    dap_pin_output_setup(DAP_PIN_BUF_EN);
-    /* TDO 输入 */
-    dap_pin_input_setup(DAP_PIN_TDO);
-
-    gpio_ll_set_level(&GPIO, DAP_PIN_SWCLK_TCK, 0); /* TCK 空闲低 */
-    gpio_ll_set_level(&GPIO, DAP_PIN_SWDIO_TMS, 1);
-    gpio_ll_set_level(&GPIO, DAP_PIN_TDI, 1);
-    gpio_ll_set_level(&GPIO, DAP_PIN_nRESET, 1);    /* 释放复位 */
-    gpio_ll_set_level(&GPIO, DAP_PIN_BUF_EN, 1);    /* 使能 SWDIO/TMS 缓冲 */
-    gpio_ll_set_level(&GPIO, DAP_PIN_LED_CONNECTED, 0);
+    spi_acc_swd_deinit();
+    spi_acc_jtag_init();
 }
 
 /** Setup SWD I/O pins: SWCLK, SWDIO, and nRESET.
@@ -389,23 +371,8 @@ Configures the DAP Hardware I/O pins for Serial Wire Debug (SWD) mode:
 */
 __STATIC_INLINE void PORT_SWD_SETUP(void)
 {
-    /* nRESET(GPIO8) / CONNECTED LED(GPIO13) 已由 hardware_init 配置为输出并保留，
-     * 此处仅配置 SWD 专用引脚 */
-    dap_pin_output_setup(DAP_PIN_SWCLK_TCK);
-    dap_pin_output_setup(DAP_PIN_TDI);
-    dap_pin_output_setup(DAP_PIN_BUF_EN);
-    /* SWDIO：GPIO12 为输出侧、GPIO14 为输入侧，方向切换由 GPIO11 缓冲器使能控制 */
-    dap_pin_output_setup(DAP_PIN_SWDIO_TMS);
-    dap_pin_input_setup(DAP_PIN_SWDIO_R);
-    /* TDO 输入 */
-    dap_pin_input_setup(DAP_PIN_TDO);
-
-    gpio_ll_set_level(&GPIO, DAP_PIN_SWCLK_TCK, 0); /* SWCLK 空闲低 */
-    gpio_ll_set_level(&GPIO, DAP_PIN_SWDIO_TMS, 1);
-    gpio_ll_set_level(&GPIO, DAP_PIN_TDI, 1);
-    gpio_ll_set_level(&GPIO, DAP_PIN_nRESET, 1);    /* 释放复位 */
-    gpio_ll_set_level(&GPIO, DAP_PIN_BUF_EN, 1);    /* 使能 SWDIO/TMS 缓冲 */
-    gpio_ll_set_level(&GPIO, DAP_PIN_LED_CONNECTED, 0);
+    spi_acc_jtag_deinit();
+    spi_acc_swd_init();
 }
 
 /** Disable JTAG/SWD I/O Pins.
@@ -414,12 +381,8 @@ Disables the DAP Hardware I/O pins which configures:
 */
 __STATIC_INLINE void PORT_OFF(void)
 {
-    /* 先关闭 TMS/SWDIO_T 输出缓冲器，释放目标侧网络 */
-    gpio_ll_set_level(&GPIO, DAP_PIN_BUF_EN, 0);
-    gpio_ll_output_disable(&GPIO, DAP_PIN_SWCLK_TCK);
-    gpio_ll_output_disable(&GPIO, DAP_PIN_SWDIO_TMS);
-    gpio_ll_output_disable(&GPIO, DAP_PIN_TDI);
-    gpio_ll_output_disable(&GPIO, DAP_PIN_nRESET);
+    spi_acc_jtag_deinit();
+    spi_acc_swd_deinit();
 }
 
 // SWCLK/TCK I/O pin -------------------------------------
@@ -521,7 +484,7 @@ __STATIC_FORCEINLINE void PIN_SWDIO_OUT_DISABLE(void)
 */
 __STATIC_FORCEINLINE uint32_t PIN_TDI_IN(void)
 {
-    return (uint32_t)gpio_ll_get_level(&GPIO, DAP_PIN_TDI);
+    return 0;
 }
 
 /** TDI I/O pin: Set Output.
@@ -529,7 +492,7 @@ __STATIC_FORCEINLINE uint32_t PIN_TDI_IN(void)
 */
 __STATIC_FORCEINLINE void PIN_TDI_OUT(uint32_t bit)
 {
-    gpio_ll_set_level(&GPIO, DAP_PIN_TDI, bit & 1U);
+    ;
 }
 
 // TDO Pin I/O ---------------------------------------------

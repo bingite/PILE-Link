@@ -77,6 +77,10 @@ __attribute__((weak)) void Set_Clock_Delay(uint32_t clock) {
 
     DAP_Data.clock_delay = delay;
   }
+
+  // SWD SPI 硬件加速通道：按主机请求的 SWJ 频率同步 SPI2 时钟
+  // （覆盖 DAP_SWJ_Clock 命令与 DAP_Configure 默认频率两条路径）
+  spi_acc_set_clock_freq(clock);
 }
 
 
