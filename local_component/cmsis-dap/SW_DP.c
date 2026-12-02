@@ -115,15 +115,14 @@ uint8_t  SWD_Transfer(uint32_t request, uint32_t *data) {
               | ((request & 0x0FU) << 1)                 /* APnDP/RnW/A2/A3 */
               | (parity << 5)                            /* Parity Bit */
               | (1U << 7));                              /* Park Bit（Stop=0 隐含） */
-
   /* ---- 阶段1：发送 8 位请求（TX 设备，主机驱动方向，全局拍 0~7） ---- */
   spi_acc_swd_write(8U, tx_buf);
 
   if (request & DAP_TRANSFER_RnW){
-    spi_acc_swd_read((3+32+1+1), rx_buf);
-    SWD_DBG("rd = 0x%02X ; rx_buf=0x%02X 0x%02X 0x%02X 0x%02X 0x%02X",(unsigned)request, (unsigned)rx_buf[0],(unsigned)rx_buf[1],(unsigned)rx_buf[2],(unsigned)rx_buf[3],(unsigned)rx_buf[4]);
-    ack = rx_buf[0] & 0x07U;
-    SWD_DBG("ack=%u", (unsigned)ack);
+    spi_acc_swd_read((3+32+1+2), rx_buf);
+    //SWD_DBG("rd = 0x%02X ; rx_buf=0x%02X 0x%02X 0x%02X 0x%02X 0x%02X",(unsigned)request, (unsigned)rx_buf[0],(unsigned)rx_buf[1],(unsigned)rx_buf[2],(unsigned)rx_buf[3],(unsigned)rx_buf[4]);
+    ack = (rx_buf[0]) & 0x07U;
+    //SWD_DBG("ack=%u", (unsigned)ack);
     dstream |= (uint64_t)rx_buf[0] >> 3;              /* 首字节:丢掉 ACK 3 位 */
     for (uint32_t i = 1U; i < 5U; i++) {
         dstream |= (uint64_t)rx_buf[i] << (8U * i - 3);
@@ -136,13 +135,13 @@ uint8_t  SWD_Transfer(uint32_t request, uint32_t *data) {
       if (data) {
         *data = val;
       }
-    SWD_DBG("val=0x%08X ", (unsigned)val);
+    //SWD_DBG("val=0x%08X ", (unsigned)val);
   }
   else{
-    spi_acc_swd_read(3, rx_buf);
-    SWD_DBG("rd = 0x%02X ; rx_buf=0x%02X",(unsigned)request, (unsigned)rx_buf[0]);
-    ack = rx_buf[0] & 0x07U;
-    SWD_DBG("ack=%u", (unsigned)ack);
+    spi_acc_swd_read(5, rx_buf);
+    //SWD_DBG("rd = 0x%02X ; rx_buf=0x%02X",(unsigned)request, (unsigned)rx_buf[0]);
+    ack = (rx_buf[0]) & 0x07U;
+    //SWD_DBG("ack=%u", (unsigned)ack);
     if (ack == DAP_TRANSFER_OK) {
       /* OK 应答：继续数据相位 */
       val = *data;
@@ -153,23 +152,30 @@ uint8_t  SWD_Transfer(uint32_t request, uint32_t *data) {
       tx_buf[2] = (uint8_t)((frame >> 16) & 0xFFU);
       tx_buf[3] = (uint8_t)((frame >> 24) & 0xFFU);
       tx_buf[4] = (uint8_t)((frame >> 32) & 0xFFU);
+      //SWD_DBG("wr val=0x%08X ", (unsigned)val);
+      spi_acc_swd_write(33, tx_buf);
+    }
+    else if ((ack == DAP_TRANSFER_WAIT) || (ack == DAP_TRANSFER_FAULT)){
+      if (DAP_Data.swd_conf.data_phase) {
+        tx_buf[0] = 0x00U;
+        tx_buf[1] = 0x00U;
+        tx_buf[2] = 0x00U;
+        tx_buf[3] = 0x00U;
+        tx_buf[4] = 0x00U;
+        //SWD_DBG("wr val=0x%08X ", (unsigned)val);
+        spi_acc_swd_write(33, tx_buf);
+      }
+    }
 
-    }
-    else{
-      tx_buf[0] = 0x00U;
-      tx_buf[1] = 0x00U;
-      tx_buf[2] = 0x00U;
-      tx_buf[3] = 0x00U;
-      tx_buf[4] = 0x00U;
-    }
-    SWD_DBG("wr val=0x%08X ", (unsigned)val);
-    spi_acc_swd_write(33U, tx_buf);
 
   }
-
+  
   if (ack == DAP_TRANSFER_OK) {
+    if (request & DAP_TRANSFER_TIMESTAMP) {                                     
+      DAP_Data.timestamp = TIMESTAMP_GET();                                     
+    }  
     /* Idle cycles：发送 idle_cycles 个 SWDIO=0 的时钟周期（按 64 位分片） */
-    cnt = DAP_Data.transfer.idle_cycles+32+1;
+    cnt = 2;//DAP_Data.transfer.idle_cycles;
     while (cnt > 0U) {
       uint32_t n = (cnt > 64U) ? 64U : cnt;
       tx_buf[0] = 0x00U;
@@ -183,6 +189,12 @@ uint8_t  SWD_Transfer(uint32_t request, uint32_t *data) {
       spi_acc_swd_write(n, tx_buf);
       cnt -= n;
     }
+  }
+  else if (ack == 7 ){
+
+    //SWD_DBG("err");
+    spi_acc_swd_read(33, rx_buf);
+
   }
   return ((uint8_t)ack);
 }
