@@ -160,6 +160,10 @@ static uint32_t jtag_tdo_word(void)
 }
 
 
+
+uint8_t jtag_tms_buf_f1[8] = {0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU};
+uint8_t jtag_tms_buf_f0[8] = {0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U};
+
 // Generate JTAG Sequence
 //   info:   sequence information
 //   tdi:    pointer to TDI generated data
@@ -177,7 +181,7 @@ void JTAG_Sequence (uint32_t info, const uint8_t *tdi, uint8_t *tdo) {
   }
 
   (void)spi_acc_jtag_xfer(n,
-                          (info & JTAG_SEQUENCE_TMS) ? jtag_tms_ones : NULL,  /* TMS 全 1 / 全 0 */
+                          (info & JTAG_SEQUENCE_TMS) ? jtag_tms_buf_f1 : jtag_tms_buf_f0,  /* TMS 全 1 / 全 0 */
                           tdi,                                                                /* TDI 数据 */
                           (info & JTAG_SEQUENCE_TDO) ? tdo : NULL);                           /* 可选 TDO 采样 */
 }

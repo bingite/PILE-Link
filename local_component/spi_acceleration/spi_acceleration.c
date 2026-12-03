@@ -38,15 +38,6 @@ static bool swd_spi_initialized = false;
  */
 static uint32_t swd_spi_clock_hz = SWD_SPI_DEFAULT_CLOCK_HZ;
 
-/**
- * @brief SPI 发送缓冲区（CPU 传输模式，非 DMA，无需对齐）
- */
-static uint8_t swd_spi_tx_buf[64] = {0};
-
-/**
- * @brief SPI 接收缓冲区（CPU 传输模式，非 DMA，无需对齐）
- */
-static uint8_t swd_spi_rx_buf[64] = {0};
 
 /**
  * @brief JTAG SPI 初始化完成标志（true 表示当前处于 JTAG 加速模式）
@@ -68,20 +59,7 @@ static spi_device_handle_t spi2_jtag_device = NULL;
  */
 static spi_slave_transaction_t jtag_slave_trans;
 
-/**
- * @brief TMS 帧缓冲：SPI3 从机移位输出内容（LSB 先发）
- */
-static uint8_t jtag_tms_buf[JTAG_SPI_MAX_BYTES];
 
-/**
- * @brief TDI 帧缓冲：SPI2 主机 MOSI 输出内容（LSB 先发）
- */
-static uint8_t jtag_tdi_buf[JTAG_SPI_MAX_BYTES];
-
-/**
- * @brief TDO 采样缓冲：SPI2 主机 MISO 采样内容（LSB 先发）
- */
-static uint8_t jtag_tdo_buf[JTAG_SPI_MAX_BYTES];
 
 /**
  * @brief 按指定时钟频率挂载 SPI2 TX/RX 设备
@@ -316,32 +294,11 @@ void spi_acc_jtag_deinit(void)
  */
 esp_err_t spi_acc_jtag_xfer(uint32_t bits, const uint8_t *tms, const uint8_t *tdi, uint8_t *tdo)
 {
-    // 参数与状态检查
-    if (!jtag_spi_initialized) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    if (bits == 0U || bits > JTAG_SPI_MAX_BITS) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    uint32_t bytes = (bits + 7U) / 8U;
-
-    // 组主机帧：TDI（NULL 发送全 0）
-    if (tdi != NULL) {
-        memcpy(jtag_tdi_buf, tdi, bytes);
-    } else {
-        memset(jtag_tdi_buf, 0, bytes);
-    }
-    // 组从机帧：TMS（NULL 等价全 0，移位段常规用法）
-    if (tms != NULL) {
-        memcpy(jtag_tms_buf, tms, bytes);
-    } else {
-        memset(jtag_tms_buf, 0, bytes);
-    }
 
     // 从机先入队等长 TMS 事务（位长必须与主机事务严格相等）
     memset(&jtag_slave_trans, 0, sizeof(jtag_slave_trans));
     jtag_slave_trans.length = bits;              // 总位长（TX/RX 同长，即 TCK 脉冲数）
-    jtag_slave_trans.tx_buffer = jtag_tms_buf;   // 从机移位输出 TMS
+    jtag_slave_trans.tx_buffer = tms;   // 从机移位输出 TMS
     jtag_slave_trans.rx_buffer = NULL;           // 从机不采样
     jtag_slave_trans.user = NULL;
     esp_err_t ret = spi_slave_queue_trans(SPI3_HOST, &jtag_slave_trans, portMAX_DELAY);
@@ -355,8 +312,8 @@ esp_err_t spi_acc_jtag_xfer(uint32_t bits, const uint8_t *tms, const uint8_t *td
     spi_transaction_t master_trans = {
         .length = bits,
         .rxlength = (tdo != NULL) ? bits : 0,
-        .tx_buffer = jtag_tdi_buf,
-        .rx_buffer = (tdo != NULL) ? jtag_tdo_buf : NULL,
+        .tx_buffer = (tdi != NULL) ? tdi : NULL,
+        .rx_buffer = (tdo != NULL) ? tdo : NULL,
         .user = NULL,
     };
     ret = spi_device_polling_transmit(spi2_jtag_device, &master_trans);
@@ -374,10 +331,7 @@ esp_err_t spi_acc_jtag_xfer(uint32_t bits, const uint8_t *tms, const uint8_t *td
         return ret;
     }
 
-    // 回写 TDO 采样（LSB 先发格式）
-    if (tdo != NULL) {
-        memcpy(tdo, jtag_tdo_buf, bytes);
-    }
+
     return ESP_OK;
 }
 
