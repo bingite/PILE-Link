@@ -47,6 +47,19 @@ void usb_dap_start_read(uint8_t busid);
 void usb_dap_handle(void);
 
 /**
+ * @brief 无线模式下交付探针返回的 DAP 响应包（链路层分发器在主循环中调用）
+ *
+ * @param data_ptr 响应包首地址
+ * @param data_len 响应包长度，不超过 DAP_PACKET_SIZE
+ */
+void usb_dap_wireless_resp(const uint8_t *data_ptr, uint16_t data_len);
+
+/**
+ * @brief 清除无线模式的在途请求状态（关闭无线模式时调用）
+ */
+void usb_dap_wireless_reset(void);
+
+/**
  * @brief USB 复位事件时清理 DAP 接口状态
  */
 void usb_dap_reset(void);

@@ -175,7 +175,7 @@ uint8_t  SWD_Transfer(uint32_t request, uint32_t *data) {
       DAP_Data.timestamp = TIMESTAMP_GET();                                     
     }  
     /* Idle cycles：发送 idle_cycles 个 SWDIO=0 的时钟周期（按 64 位分片） */
-    cnt = 2;//DAP_Data.transfer.idle_cycles;
+    cnt = 3;//DAP_Data.transfer.idle_cycles;
     while (cnt > 0U) {
       uint32_t n = (cnt > 64U) ? 64U : cnt;
       tx_buf[0] = 0x00U;

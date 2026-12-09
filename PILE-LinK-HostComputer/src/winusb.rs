@@ -251,8 +251,9 @@ fn open_path(path: &[u16]) -> Result<WinUsbDevice, WinUsbError> {
             return Err(WinUsbError::NotFound);
         }
 
-        /* 管道读超时 300ms：设备掉线时避免永久阻塞 */
-        let timeout: u32 = 300;
+        /* 管道读超时 1000ms：设备掉线时避免永久阻塞；
+           无线模式下固件转发给探针的命令最长等待 500ms 才回错误响应，超时须大于该值 */
+        let timeout: u32 = 1000;
         let _ = WinUsb_SetPipePolicy(
             iface,
             protocol::CFG_IN_EP,

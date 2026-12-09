@@ -40,12 +40,7 @@ static const char *TAG = "hw_cfg";
 /** @brief DAC 满量程输出电压，单位 mV */
 #define HW_DAC_VREF_MV 3300U
 
-/** @brief ADC N 侧单端模式最大原始码值（输入 -2V 时，见 IDF adc_oneshot.h 说明） */
-#define HW_ADC_N_CODE_MAX 4393U
-/** @brief ADC N 侧单端模式输入跨度，单位 mV（-2000mV..+2000mV） */
-#define HW_ADC_N_RANGE_MV 4000U
-/** @brief ADC N 侧单端模式零码对应的输入电压，单位 mV（+2000mV，极性反转） */
-#define HW_ADC_N_RANGE_OFFSET_MV 2000U
+
 
 /** @brief NVS 命名空间 */
 #define HW_NVS_NAMESPACE "pilelink"
@@ -61,11 +56,58 @@ static adc_unit_t s_adc_unit;
 /** @brief GPIO42 对应的 ADC 通道 */
 static adc_channel_t s_adc_channel;
 /** @brief ADC 校准句柄 */
-static adc_cali_handle_t s_adc_cali_handle;
-/** @brief ADC 校准是否可用 */
-static bool s_adc_cali_ok;
+static adc_cali_handle_t adc1_cali_chan0_handle;
 /** @brief 当前设定的目标电压，单位 mV（缓冲器 B 侧） */
 static uint16_t s_target_voltage_mv = 3300;
+
+static bool example_adc_calibration_init(adc_unit_t unit, adc_channel_t channel, adc_atten_t atten, adc_cali_handle_t *out_handle)
+{
+    adc_cali_handle_t handle = NULL;
+    esp_err_t ret = ESP_FAIL;
+    bool calibrated = false;
+
+#if ADC_CALI_SCHEME_CURVE_FITTING_SUPPORTED
+    if (!calibrated) {
+        ESP_LOGI(TAG, "calibration scheme version is %s", "Curve Fitting");
+        adc_cali_curve_fitting_config_t cali_config = {
+            .unit_id = unit,
+            .chan = channel,
+            .atten = atten,
+            .bitwidth = ADC_BITWIDTH_DEFAULT,
+        };
+        ret = adc_cali_create_scheme_curve_fitting(&cali_config, &handle);
+        if (ret == ESP_OK) {
+            calibrated = true;
+        }
+    }
+#endif
+
+#if ADC_CALI_SCHEME_LINE_FITTING_SUPPORTED
+    if (!calibrated) {
+        ESP_LOGI(TAG, "calibration scheme version is %s", "Line Fitting");
+        adc_cali_line_fitting_config_t cali_config = {
+            .unit_id = unit,
+            .atten = atten,
+            .bitwidth = ADC_BITWIDTH_DEFAULT,
+        };
+        ret = adc_cali_create_scheme_line_fitting(&cali_config, &handle);
+        if (ret == ESP_OK) {
+            calibrated = true;
+        }
+    }
+#endif
+
+    *out_handle = handle;
+    if (ret == ESP_OK) {
+        ESP_LOGI(TAG, "Calibration Success");
+    } else if (ret == ESP_ERR_NOT_SUPPORTED || !calibrated) {
+        ESP_LOGW(TAG, "eFuse not burnt, skip software calibration");
+    } else {
+        ESP_LOGE(TAG, "Invalid arg or no memory");
+    }
+
+    return calibrated;
+}
 
 /**
  * @brief 保存目标电压设定值到 NVS
@@ -118,52 +160,6 @@ static void dac_output_update(uint16_t voltage_mv)
 
 }
 
-/**
- * @brief 初始化 ADC 校准 scheme（参考 ESP-IDF oneshot 例程）
- *
- * 优先曲线拟合，其次线性拟合；均不可用（eFuse 未烧写/不支持）时
- * 回退到按满量程线性换算。
- */
-static void adc_cali_init(void)
-{
-    adc_cali_handle_t handle = NULL;
-    esp_err_t ret = ESP_FAIL;
-
-#if ADC_CALI_SCHEME_CURVE_FITTING_SUPPORTED
-    adc_cali_curve_fitting_config_t curve_cfg = {
-        .unit_id = s_adc_unit,
-        .chan = s_adc_channel,
-        .atten = ADC_ATTEN_DB_0,
-        .bitwidth = ADC_BITWIDTH_DEFAULT,
-    };
-    ret = adc_cali_create_scheme_curve_fitting(&curve_cfg, &handle);
-    if (ret == ESP_OK) {
-        ESP_LOGI(TAG, "adc calibration: curve fitting");
-    }
-#endif
-
-#if ADC_CALI_SCHEME_LINE_FITTING_SUPPORTED
-    if (ret != ESP_OK) {
-        adc_cali_line_fitting_config_t line_cfg = {
-            .unit_id = s_adc_unit,
-            .atten = ADC_ATTEN_DB_0,
-            .bitwidth = ADC_BITWIDTH_DEFAULT,
-        };
-        ret = adc_cali_create_scheme_line_fitting(&line_cfg, &handle);
-        if (ret == ESP_OK) {
-            ESP_LOGI(TAG, "adc calibration: line fitting");
-        }
-    }
-#endif
-
-    if (ret == ESP_OK) {
-        s_adc_cali_handle = handle;
-        s_adc_cali_ok = true;
-    } else {
-        ESP_LOGW(TAG, "adc calibration unavailable, use linear estimate");
-    }
-}
-
 void hardware_init(void)
 {
     /* ---- GPIO 初始化：RESET / LED ---- */
@@ -192,6 +188,7 @@ void hardware_init(void)
 
 
     /* ---- ADC 初始化（测量 GPIO42 电压） ---- */
+    adc_cali_handle_t adc1_cali_chan0_handle = NULL;
     adc_unit_t adc_unit = ADC_UNIT_1;
     adc_channel_t adc_channel = ADC_CHANNEL_0;
     ESP_ERROR_CHECK(adc_oneshot_io_to_channel(HW_PIN_ADC0, &adc_unit, &adc_channel));
@@ -211,14 +208,10 @@ void hardware_init(void)
     };
     ESP_ERROR_CHECK(adc_oneshot_config_channel(s_adc_handle, s_adc_channel, &chan_cfg));
 
-    adc_cali_init();
 
-    /* 自检：打印实际单元/通道/原始值，用于诊断 */
-    int self_raw = 0;
-    if (adc_oneshot_read(s_adc_handle, s_adc_channel, &self_raw) == ESP_OK) {
-        ESP_LOGI(TAG, "adc self-test: unit=%d ch=%d raw=%d", (int)s_adc_unit,
-                 (int)s_adc_channel, self_raw);
-    }
+    ESP_ERROR_CHECK(example_adc_calibration_init(ADC_UNIT_1, adc_channel ,ADC_ATTEN_DB_0,
+                                                           &adc1_cali_chan0_handle));
+
 
     /* ---- 恢复已保存的目标电压 ---- */
     s_target_voltage_mv = voltage_nvs_load();
@@ -245,35 +238,21 @@ uint16_t hw_target_voltage_get(void)
 uint16_t hw_target_voltage_measure(void)
 {
     int raw = 0;
-    int mv = 0;
-    const int sample_num = 8;
-    uint32_t acc_mv = 0;
+    int acc_mv = 0;
 
-    for (int i = 0; i < sample_num; i++) {
-        if (adc_oneshot_read(s_adc_handle, s_adc_channel, &raw) != ESP_OK) {
-            continue;
-        }
-        if (s_adc_cali_ok) {
-            if (adc_cali_raw_to_voltage(s_adc_cali_handle, raw, &mv) == ESP_OK) {
-                acc_mv += mv;
-            }
-        } else {
-            /* S31 N 侧单端模式（GPIO42 = ADC1_CH0_N）：无校准 scheme（IDF v6.1 TODO），
-               按 IDF adc_oneshot.h 文档特征换算——输入 -2V..+2V 对应原始码 4393..0，极性反转 */
-            int pin_mv = (int)HW_ADC_N_RANGE_OFFSET_MV -
-                         raw * (int)HW_ADC_N_RANGE_MV / (int)HW_ADC_N_CODE_MAX;
-            if (pin_mv < 0) {
-                pin_mv = 0;
-            }
-            acc_mv += pin_mv;
-        }
+    adc_oneshot_read(s_adc_handle, s_adc_channel, &raw);
+
+    if(adc1_cali_chan0_handle) {
+        adc_cali_raw_to_voltage(adc1_cali_chan0_handle, raw, &acc_mv);
+    }
+    else {
+
+        acc_mv = (2198-raw) * 1000 / 1024;
+        ESP_LOGI(TAG, "raw=%d, acc_mv=%d", raw, acc_mv);
     }
 
-    if (sample_num == 0) {
-        return 0;
-    }
     /* ADC 测量点电压 = 缓冲器 B 侧电压 / 4 */
-    return (uint16_t)((acc_mv / sample_num) * 3U);
+    return (uint16_t)(acc_mv * 4U);
 }
 
 void hw_target_reset_set(int level)

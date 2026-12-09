@@ -18,11 +18,13 @@ use crate::winusb::WinUsbDevice;
 slint::include_modules!();
 
 /// 电压轮询周期（ms）
-const POLL_INTERVAL_MS: u64 = 500;
+const POLL_INTERVAL_MS: u64 = 5000;
 /// 模式切换后自动重连等待时间（ms）：设备模式切换后重启需要的时间
 const RECONNECT_DELAY_MS: u64 = 2500;
 /// 日志文本上限（字节数），超出后丢弃最早的行
 const LOG_MAX_CHARS: usize = 64 * 1024;
+/// 无线链路状态轮询周期（ms）
+const LINK_POLL_INTERVAL_MS: u64 = 1000;
 
 thread_local! {
     /// 主线程全局应用状态：UI 回调、定时器与设备事件处理共享
@@ -41,6 +43,8 @@ struct App {
     poll_timer: Timer,
     /// 模式切换后自动重连定时器（一次性）
     reconnect_timer: Timer,
+    /// 无线链路状态轮询定时器（无线模式开启时运行）
+    link_timer: Timer,
 }
 
 /// 应用入口：构建界面、注册回调、启动事件转发线程并进入 Slint 事件循环
@@ -54,6 +58,7 @@ pub fn run() {
         worker: RefCell::new(None),
         poll_timer: Timer::default(),
         reconnect_timer: Timer::default(),
+        link_timer: Timer::default(),
     });
     APP.with(|slot| *slot.borrow_mut() = Some(app.clone()));
 
@@ -95,6 +100,14 @@ pub fn run() {
     ui.on_reset_low_clicked(move || a.send(Cmd::TargetReset(0)));
     let a = app.clone();
     ui.on_reset_high_clicked(move || a.send(Cmd::TargetReset(1)));
+    let a = app.clone();
+    ui.on_read_local_mac_clicked(move || a.send(Cmd::GetLocalMac));
+    let a = app.clone();
+    ui.on_set_peer_mac_clicked(move || a.set_peer_mac());
+    let a = app.clone();
+    ui.on_wireless_on_clicked(move || a.send(Cmd::SetWireless(true)));
+    let a = app.clone();
+    ui.on_wireless_off_clicked(move || a.send(Cmd::SetWireless(false)));
 
     /* ---- 设备事件转发线程：阻塞接收并投递至 Slint 事件循环 ---- */
     std::thread::spawn(move || {
@@ -144,12 +157,16 @@ impl App {
     fn disconnect(&self) {
         self.poll_timer.stop();
         self.reconnect_timer.stop();
+        self.link_timer.stop();
         if let Some(mut w) = self.worker.borrow_mut().take() {
             w.shutdown();
         }
         if let Some(ui) = self.ui.upgrade() {
             ui.set_connected(false);
             ui.set_device_state("未连接".into());
+            /* 无线模式开关不保存在设备上，断开后无线模式也随之关闭 */
+            ui.set_wireless_on(false);
+            ui.set_link_state("链路：--".into());
         }
     }
 
@@ -221,10 +238,52 @@ impl App {
                 });
             }
             Event::Ok => self.log("[信息] 设置成功。"),
+            Event::PeerMacSet(mac_addr) => {
+                self.log(&format!(
+                    "[信息] 探针 MAC 已保存：{}（下次开启无线模式时生效）。",
+                    protocol::format_mac(&mac_addr)
+                ));
+            }
+            Event::LinkStatus { state, rssi } => {
+                let mut text = format!("链路：{}", protocol::format_link_state(state));
+                if state == protocol::LINK_STATE_CONNECTED {
+                    text.push_str(&format!("（RSSI {rssi} dBm）"));
+                }
+                ui.set_link_state(text.into());
+            }
+            Event::WirelessSet(enable) => {
+                ui.set_wireless_on(enable);
+                if enable {
+                    self.log("[信息] 无线模式已开启，正在连接探针。");
+                    self.send(Cmd::GetLinkStatus);
+                    self.link_timer.start(
+                        TimerMode::Repeated,
+                        Duration::from_millis(LINK_POLL_INTERVAL_MS),
+                        || {
+                            APP.with(|slot| {
+                                if let Some(app) = slot.borrow().as_ref() {
+                                    app.send(Cmd::GetLinkStatus);
+                                }
+                            })
+                        },
+                    );
+                } else {
+                    self.link_timer.stop();
+                    ui.set_link_state("链路：--".into());
+                    self.log("[信息] 无线模式已关闭。");
+                }
+            }
+            Event::LocalMac(mac_addr) => {
+                ui.set_local_mac(protocol::format_mac(&mac_addr).into());
+                self.log("[信息] 已读取本机 MAC。");
+            }
             Event::Failed(msg) => self.log(&format!("[错误] {msg}")),
             Event::Disconnected(msg) => {
                 self.poll_timer.stop();
                 self.reconnect_timer.stop();
+                self.link_timer.stop();
+                ui.set_wireless_on(false);
+                ui.set_link_state("链路：--".into());
                 /* 设备线程已退出，回收句柄 */
                 if let Some(mut w) = self.worker.borrow_mut().take() {
                     w.shutdown();
@@ -237,6 +296,19 @@ impl App {
     }
 
     /* ================ 辅助方法 ================ */
+
+    /// 解析输入框中的探针 MAC 地址并下发到设备（格式无效时记日志）
+    fn set_peer_mac(&self) {
+        let text = self
+            .ui
+            .upgrade()
+            .map(|u| u.get_peer_mac_input().to_string())
+            .unwrap_or_default();
+        match protocol::parse_mac_text(text.trim()) {
+            Some(mac_addr) => self.send(Cmd::SetPeerMac(mac_addr)),
+            None => self.log("[错误] 探针 MAC 格式无效（示例：AA:BB:CC:DD:EE:FF）。"),
+        }
+    }
 
     /// 向设备线程发送命令（设备未连接时记日志）
     fn send(&self, cmd: Cmd) {

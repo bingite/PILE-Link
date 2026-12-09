@@ -13,11 +13,11 @@ import {
 export component AppWindow inherits Window {
     title: "PILE-Link 上位机";
     preferred-width: 440px;
-    preferred-height: 620px;
+    preferred-height: 800px;
     min-width: 440px;
     max-width: 440px;
-    min-height: 620px;
-    max-height: 620px;
+    min-height: 800px;
+    max-height: 800px;
 
     // 设备状态文本（Rust 侧更新：未连接 / 已连接 / 重启中）
     in property <string> device-state: "未连接";
@@ -33,6 +33,14 @@ export component AppWindow inherits Window {
     in property <string> voltage-meas: "实测：-- mV";
     // 日志内容（Rust 侧追加）
     in-out property <string> log-text;
+    // 本机 Wi-Fi MAC 地址
+    in property <string> local-mac: "--";
+    // 探针 MAC 地址输入
+    in-out property <string> peer-mac-input;
+    // 无线链路状态文本
+    in property <string> link-state: "链路：--";
+    // 无线模式是否已开启（控制开关按钮的可用状态）
+    in property <bool> wireless-on: false;
 
     callback connect-clicked();
     callback disconnect-clicked();
@@ -40,6 +48,10 @@ export component AppWindow inherits Window {
     callback set-voltage-clicked();
     callback reset-low-clicked();
     callback reset-high-clicked();
+    callback read-local-mac-clicked();
+    callback set-peer-mac-clicked();
+    callback wireless-on-clicked();
+    callback wireless-off-clicked();
 
     VerticalLayout {
         padding: 12px;
@@ -154,6 +166,71 @@ export component AppWindow inherits Window {
                 Button {
                     text: "释放复位";
                     clicked => { root.reset-high-clicked(); }
+                }
+            }
+        }
+
+        // 无线调试
+        GroupBox {
+            title: "无线调试（本机作为桥接器）";
+            VerticalLayout {
+                spacing: 6px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "本机 MAC：";
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.local-mac;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+                    Button {
+                        text: "读取";
+                        clicked => { root.read-local-mac-clicked(); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "探针 MAC：";
+                        vertical-alignment: center;
+                    }
+                    LineEdit {
+                        text <=> root.peer-mac-input;
+                        placeholder-text: "AA:BB:CC:DD:EE:FF";
+                    }
+                    Button {
+                        text: "保存";
+                        clicked => { root.set-peer-mac-clicked(); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Button {
+                        text: "开启无线";
+                        enabled: !root.wireless-on;
+                        clicked => { root.wireless-on-clicked(); }
+                    }
+                    Button {
+                        text: "关闭无线";
+                        enabled: root.wireless-on;
+                        clicked => { root.wireless-off-clicked(); }
+                    }
+                    Text {
+                        text: root.link-state;
+                        vertical-alignment: center;
+                        color: root.wireless-on ? #1a7f37 : #cf222e;
+                    }
+                }
+                Text {
+                    text: "探针的 MAC：设备上电 2 秒内未接入电脑即作为探针运行；在此之前接入电脑可读取其 MAC。";
+                    font-size: 11px;
+                    color: #808080;
+                    wrap: word-wrap;
                 }
             }
         }

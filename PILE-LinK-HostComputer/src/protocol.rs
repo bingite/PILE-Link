@@ -26,6 +26,26 @@ pub const CMD_SET_VOLTAGE: u8 = 0x04;
 pub const CMD_GET_VOLTAGE: u8 = 0x05;
 /// 控制目标复位（payload: level 1B，0 复位 / 1 释放）
 pub const CMD_TARGET_RESET: u8 = 0x06;
+/// 设置探针（连接目标）的 MAC 地址（payload: MAC 6B），写入 NVS，不发起连接
+pub const CMD_SET_PEER_MAC: u8 = 0x07;
+/// 查询链路状态（返回：链路状态 1B + RSSI 1B）
+pub const CMD_LINK_STATUS: u8 = 0x0A;
+/// 开关无线模式（payload: 0 关闭 / 1 开启），不保存到 NVS
+pub const CMD_SET_WIRELESS: u8 = 0x0B;
+/// 获取本机 Wi-Fi MAC 地址（返回：MAC 6B）
+pub const CMD_GET_LOCAL_MAC: u8 = 0x0C;
+
+/// 链路状态：无线模式未开启
+pub const LINK_STATE_OFF: u8 = 0x00;
+/// 链路状态：未设置探针 MAC 地址
+pub const LINK_STATE_NO_PEER: u8 = 0x01;
+/// 链路状态：正在连接探针
+pub const LINK_STATE_CONNECTING: u8 = 0x02;
+/// 链路状态：已连接探针
+pub const LINK_STATE_CONNECTED: u8 = 0x03;
+
+/// MAC 地址字节数
+pub const MAC_LEN: usize = 6;
 
 /// 工作模式：DAP-LINK（CMSIS-DAP v2 + CDC + 配置接口）
 pub const MODE_DAPLINK: u8 = 1;
@@ -130,6 +150,79 @@ pub fn parse_voltage(payload: &[u8]) -> Result<(u16, u16), ProtocolError> {
     Ok((set_mv, meas_mv))
 }
 
+/// 解析 MAC 地址负载（6 字节）
+///
+/// * `payload` - 响应负载（GET_LOCAL_MAC 或 SET_PEER_MAC 相关）
+pub fn parse_mac(payload: &[u8]) -> Result<[u8; MAC_LEN], ProtocolError> {
+    if payload.len() < MAC_LEN {
+        return Err(ProtocolError::BadLength {
+            declared: MAC_LEN,
+            actual: payload.len(),
+        });
+    }
+    let mut mac_addr = [0u8; MAC_LEN];
+    mac_addr.copy_from_slice(&payload[..MAC_LEN]);
+    Ok(mac_addr)
+}
+
+/// 解析 LINK_STATUS 负载：链路状态 1B + RSSI 1B（有符号，dBm）
+///
+/// * `payload` - LINK_STATUS 响应负载（2 字节）
+pub fn parse_link_status(payload: &[u8]) -> Result<(u8, i8), ProtocolError> {
+    if payload.len() < 2 {
+        return Err(ProtocolError::BadLength {
+            declared: 2,
+            actual: payload.len(),
+        });
+    }
+    Ok((payload[0], payload[1] as i8))
+}
+
+/// 将 MAC 地址格式化为 "AA:BB:CC:DD:EE:FF"
+///
+/// * `mac_addr` - MAC 地址字节
+pub fn format_mac(mac_addr: &[u8; MAC_LEN]) -> String {
+    mac_addr
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+/// 解析用户输入的 MAC 地址（分隔符 `:`、`-`、空格或无分隔符均可）
+///
+/// * `text` - 用户输入文本
+///
+/// 返回 None 表示格式无效
+pub fn parse_mac_text(text: &str) -> Option<[u8; MAC_LEN]> {
+    let hex: String = text
+        .chars()
+        .filter(|c| !matches!(c, ':' | '-' | ' '))
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if hex.len() != MAC_LEN * 2 {
+        return None;
+    }
+    let mut mac_addr = [0u8; MAC_LEN];
+    for (i, byte) in mac_addr.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(mac_addr)
+}
+
+/// 将链路状态码格式化为可读名称
+///
+/// * `state` - 链路状态码（0=未开启，1=未设置探针 MAC，2=正在连接，3=已连接）
+pub fn format_link_state(state: u8) -> &'static str {
+    match state {
+        LINK_STATE_OFF => "无线模式未开启",
+        LINK_STATE_NO_PEER => "未设置探针 MAC",
+        LINK_STATE_CONNECTING => "正在连接探针",
+        LINK_STATE_CONNECTED => "已连接探针",
+        _ => "未知",
+    }
+}
+
 /// 将固件版本号（0xMMmmpp）格式化为 "v1.0.0" 形式
 ///
 /// * `ver` - 固件版本原始值
@@ -189,5 +282,23 @@ mod tests {
         let (s, m) = parse_voltage(&[0xDC, 0x05, 0xDC, 0x05]).unwrap();
         assert_eq!(s, 1500);
         assert_eq!(m, 1500);
+    }
+
+    #[test]
+    fn mac_parse_and_format() {
+        let mac_addr = parse_mac(&[0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]).unwrap();
+        assert_eq!(format_mac(&mac_addr), "AA:BB:CC:DD:EE:FF");
+        assert_eq!(parse_mac_text("aa-bb-cc-dd-ee-ff"), Some(mac_addr));
+        assert_eq!(parse_mac_text("AABBCCDDEEFF"), Some(mac_addr));
+        assert_eq!(parse_mac_text("AA:BB:CC:DD:EE"), None);
+        assert_eq!(parse_mac_text("AA:BB:CC:DD:EE:GG"), None);
+    }
+
+    #[test]
+    fn link_status_parse() {
+        let (state, rssi) = parse_link_status(&[0x03, 0xF2]).unwrap();
+        assert_eq!(state, LINK_STATE_CONNECTED);
+        assert_eq!(rssi, -14);
+        assert_eq!(format_link_state(state), "已连接探针");
     }
 }

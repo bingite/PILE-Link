@@ -22,6 +22,14 @@ pub enum Cmd {
     GetVoltage,
     /// 控制目标复位电平（0=复位，1=释放）
     TargetReset(u8),
+    /// 设置探针的 MAC 地址（写入设备 NVS）
+    SetPeerMac([u8; protocol::MAC_LEN]),
+    /// 查询无线链路状态
+    GetLinkStatus,
+    /// 开关无线模式（true=开启，false=关闭）
+    SetWireless(bool),
+    /// 读取本机 Wi-Fi MAC 地址
+    GetLocalMac,
     /// 退出线程并释放设备
     Quit,
 }
@@ -37,6 +45,14 @@ pub enum Event {
     Voltage { set_mv: u16, meas_mv: u16 },
     /// 目标复位电平设置成功
     ResetSet(u8),
+    /// 探针 MAC 地址已写入设备
+    PeerMacSet([u8; protocol::MAC_LEN]),
+    /// 无线链路状态（状态码、RSSI dBm）
+    LinkStatus { state: u8, rssi: i8 },
+    /// 无线模式开关已生效（true=已开启）
+    WirelessSet(bool),
+    /// 本机 Wi-Fi MAC 地址
+    LocalMac([u8; protocol::MAC_LEN]),
     /// 命令执行成功（无数据返回的命令）
     Ok,
     /// 操作失败（设备保持连接）
@@ -139,6 +155,32 @@ fn run_cmd(dev: &mut WinUsbDevice, cmd: Cmd) -> Event {
             Ok(_) => Event::ResetSet(level),
             Err(e) => map_io_err(e),
         },
+        Cmd::SetPeerMac(mac_addr) => {
+            match transact(dev, protocol::CMD_SET_PEER_MAC, &mac_addr) {
+                Ok(_) => Event::PeerMacSet(mac_addr),
+                Err(e) => map_io_err(e),
+            }
+        }
+        Cmd::GetLinkStatus => match transact(dev, protocol::CMD_LINK_STATUS, &[]) {
+            Ok(payload) => match protocol::parse_link_status(&payload) {
+                Ok((state, rssi)) => Event::LinkStatus { state, rssi },
+                Err(e) => Event::Failed(e.to_string()),
+            },
+            Err(e) => map_io_err(e),
+        },
+        Cmd::SetWireless(enable) => {
+            match transact(dev, protocol::CMD_SET_WIRELESS, &[u8::from(enable)]) {
+                Ok(_) => Event::WirelessSet(enable),
+                Err(e) => map_io_err(e),
+            }
+        }
+        Cmd::GetLocalMac => match transact(dev, protocol::CMD_GET_LOCAL_MAC, &[]) {
+            Ok(payload) => match protocol::parse_mac(&payload) {
+                Ok(mac_addr) => Event::LocalMac(mac_addr),
+                Err(e) => Event::Failed(e.to_string()),
+            },
+            Err(e) => map_io_err(e),
+        },
     }
 }
 
@@ -151,7 +193,7 @@ fn transact(
     let request = protocol::encode_request(cmd, payload);
     dev.write(protocol::CFG_OUT_EP, &request)?;
 
-    /* 响应帧最大 7 字节（GET_INFO），512 字节缓冲足够 */
+    /* 响应帧最大 8 字节（GET_LOCAL_MAC），512 字节缓冲足够 */
     let mut buf = [0u8; 512];
     let n = dev.read(protocol::CFG_IN_EP, &mut buf)?;
     let payload = protocol::parse_response(&buf[..n])?;

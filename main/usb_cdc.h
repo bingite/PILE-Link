@@ -52,6 +52,46 @@ void usb_cdc_start_read(uint8_t busid);
 void usb_cdc_handle(void);
 
 /**
+ * @brief 探针端串口轮询处理（探针的主循环中调用）
+ *
+ * UART 接收数据攒包后以 UART_UP 发给桥接器；定期以 CREDIT 上报发送缓冲区剩余空间。
+ */
+void usb_cdc_probe_handle(void);
+
+/**
+ * @brief 探针端把收到的 UART_DOWN 数据写入本机 UART
+ *
+ * @param data_ptr 数据首地址
+ * @param data_len 数据长度
+ */
+void usb_cdc_wireless_tx(const uint8_t *data_ptr, uint16_t data_len);
+
+/**
+ * @brief 探针端应用桥接器下发的 UART 线路编码
+ *
+ * @param data_ptr 载荷首地址（波特率 4B 小端 + 停止位 + 校验 + 数据位）
+ * @param data_len 载荷长度
+ */
+void usb_cdc_wireless_line_coding(const uint8_t *data_ptr, uint16_t data_len);
+
+/**
+ * @brief 桥接器交付探针返回的 UART_UP 数据（链路层分发器在主循环中调用）
+ *
+ * @param data_ptr 数据首地址
+ * @param data_len 数据长度
+ */
+void usb_cdc_wireless_rx(const uint8_t *data_ptr, uint16_t data_len);
+
+/**
+ * @brief 链路状态变化处理
+ *
+ * 桥接器在链路建立后重新下发线路编码；探针在链路变化后清空攒包与信用额度状态。
+ *
+ * @param link_up true 链路建立；false 链路断开
+ */
+void usb_cdc_wireless_link_changed(bool link_up);
+
+/**
  * @brief USB 复位事件时清理 CDC 接口状态
  */
 void usb_cdc_reset(void);

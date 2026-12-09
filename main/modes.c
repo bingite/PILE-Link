@@ -11,17 +11,24 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "nvs.h"
 #include "usbd_core.h"
 #include "usbd_cdc_acm.h"
 
+#include "dap_engine.h"
 #include "usb_config.h"
 #include "usb_dap.h"
 #include "usb_cdc.h"
 #include "usb_config_intf.h"
 #include "usb_ftdi.h"
+#include "wireless_link.h"
+#include "wireless_proto.h"
 
 static const char *TAG = "modes";
+
+/** @brief 上电后等待 USB 枚举结果的时间，单位微秒；超时未枚举则作为探针运行 */
+#define ROLE_DECIDE_WAIT_US 2000000LL
 
 /** @brief 当前工作模式 */
 static uint8_t s_mode = PILE_MODE_DAPLINK;
@@ -322,15 +329,125 @@ static uint8_t mode_load(void)
     return mode;
 }
 
+/* ============================= 无线链路 ============================= */
+
+/** @brief USB 是否已被枚举（USB 中断置位） */
+static volatile bool s_usb_configured;
+/** @brief 角色判定窗口的起始时间，单位微秒 */
+static int64_t s_boot_us;
+/** @brief 链路层数据包分发缓冲 */
+static uint8_t s_wl_dispatch_buf[WIRELESS_PKT_MAX_LEN];
+
+/**
+ * @brief 链路状态变化回调（主循环上下文）
+ *
+ * @param link_up true 链路建立；false 链路断开
+ */
+static void wireless_link_event_handler(bool link_up)
+{
+    /* 只有探针执行 DAP 命令，桥接器不重新初始化 DAP 端口 */
+    if (!wireless_link_is_bridge()) {
+        dap_engine_link_changed(link_up);
+    }
+    usb_cdc_wireless_link_changed(link_up);
+}
+
+/**
+ * @brief 判定设备角色
+ *
+ * 上电后先按有线模式启动：2 s 内 USB 被枚举则为桥接器，否则转为探针并启动无线。
+ * 角色判定后不再变化，也不保存到 NVS。
+ */
+static void wireless_role_decide(void)
+{
+    esp_err_t ret;
+
+    if (wireless_link_role_is_decided()) {
+        return;
+    }
+    if (s_usb_configured) {
+        wireless_link_role_set(PILE_ROLE_BRIDGE);
+        ESP_LOGI(TAG, "USB enumerated, role: bridge");
+        return;
+    }
+    if ((esp_timer_get_time() - s_boot_us) < ROLE_DECIDE_WAIT_US) {
+        return;
+    }
+    wireless_link_role_set(PILE_ROLE_PROBE);
+    ESP_LOGI(TAG, "USB not enumerated, role: probe");
+    dap_engine_init();
+    ret = wireless_link_set_enable(true);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "probe wireless start failed: %s", esp_err_to_name(ret));
+    }
+}
+
+/**
+ * @brief 把链路层取出的一个数据包分发给对应模块（主循环上下文）
+ *
+ * @param frame_type 帧类型
+ * @param data_ptr 载荷首地址
+ * @param data_len 载荷长度
+ */
+static void wireless_dispatch(uint8_t frame_type, const uint8_t *data_ptr, uint16_t data_len)
+{
+    uint8_t resp_buf[64]; /* 控制应答帧不超过 64 字节 */
+    uint32_t resp_len;
+
+    switch (frame_type) {
+        /* 桥接器接收 */
+        case WIRELESS_FRAME_DAP_RESP:
+            usb_dap_wireless_resp(data_ptr, data_len);
+            break;
+        case WIRELESS_FRAME_UART_UP:
+            usb_cdc_wireless_rx(data_ptr, data_len);
+            break;
+        case WIRELESS_FRAME_CTRL_RESP:
+            usb_config_intf_wireless_ctrl_resp(data_ptr, data_len);
+            break;
+
+        /* 探针接收 */
+        case WIRELESS_FRAME_DAP_REQ:
+            dap_engine_request(data_ptr, data_len);
+            break;
+        case WIRELESS_FRAME_UART_DOWN:
+            usb_cdc_wireless_tx(data_ptr, data_len);
+            break;
+        case WIRELESS_FRAME_CTRL_REQ:
+            if ((data_len >= 2U) && (data_ptr[0] == WIRELESS_CTRL_LINE_CODING)) {
+                /* UART 线路编码由串口模块处理，其余控制命令沿用配置命令的处理 */
+                usb_cdc_wireless_line_coding(&data_ptr[2], (uint16_t)(data_len - 2U));
+                resp_buf[0] = CFG_STATUS_OK;
+                resp_buf[1] = 0U;
+                resp_len = 2U;
+            } else {
+                resp_len = usb_config_intf_wireless_exec(data_ptr, data_len, resp_buf, sizeof(resp_buf));
+            }
+            (void)wireless_proto_send(WIRELESS_FRAME_CTRL_RESP, resp_buf, (uint16_t)resp_len);
+            break;
+
+        default:
+            break;
+    }
+}
+
 /* ============================= USB 事件与初始化 ============================= */
 
 /**
  * @brief USB 事件回调：配置完成后启动各接口首包读取，复位时清理状态
+ *
+ * 已判定为探针的设备即使之后接入电脑也不处理 USB 数据，仍作为探针运行。
  */
 static void mode_event_handler(uint8_t busid, uint8_t event)
 {
     switch (event) {
     case USBD_EVENT_CONFIGURED:
+        /* 2 s 内被枚举：角色为桥接器（角色已判定时该调用不起作用） */
+        s_usb_configured = true;
+        wireless_link_role_set(PILE_ROLE_BRIDGE);
+        if (!wireless_link_is_bridge()) {
+            break;
+        }
         if (s_mode == PILE_MODE_FT2232) {
             usb_ftdi_start_read(busid);
         } else {
@@ -360,6 +477,11 @@ void mode_init(uint8_t busid)
     ESP_LOGI(TAG, "work mode: %s (%u)",
              (s_mode == PILE_MODE_FT2232) ? "FT2232H" : "DAP-LINK", s_mode);
 
+    /* 链路层初始化；上电时不初始化 Wi-Fi，进入无线模式时再启动 */
+    s_boot_us = esp_timer_get_time();
+    wireless_proto_init();
+    wireless_proto_set_link_event_cb(wireless_link_event_handler);
+
     /* 注册描述符（按模式选择集合） */
     if (s_mode == PILE_MODE_FT2232) {
         usbd_desc_register(busid, &s_desc_ft2232);
@@ -382,6 +504,29 @@ void mode_init(uint8_t busid)
 
 void mode_task(void)
 {
+    uint8_t frame_type;
+    uint16_t data_len;
+
+    wireless_role_decide();
+    if (!wireless_link_role_is_decided()) {
+        return;
+    }
+
+    /* 无线模式：先处理链路层，再把收到的数据包分发给各模块 */
+    if (wireless_link_is_enabled()) {
+        wireless_proto_handle();
+        while (wireless_proto_recv(&frame_type, s_wl_dispatch_buf, &data_len)) {
+            wireless_dispatch(frame_type, s_wl_dispatch_buf, data_len);
+        }
+    }
+
+    if (!wireless_link_is_bridge()) {
+        /* 探针：USB 接口不处理数据，只在本地执行 DAP 命令并搬运串口数据 */
+        dap_engine_handle();
+        usb_cdc_probe_handle();
+        return;
+    }
+
     if (s_mode == PILE_MODE_FT2232) {
         usb_ftdi_handle();
     } else {
