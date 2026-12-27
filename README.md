@@ -209,7 +209,13 @@ cargo run --release
 
 ---
 
-## 九、当前版本
+## 九、开源许可证
+
+本项目采用 **Apache License 2.0** 开源许可证，详见 [LICENSE](LICENSE)。
+
+第三方组件的版权和许可说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+## 十、当前版本
 
 - 固件版本：`v1.0.0`
 - 目标平台：ESP32-S31
