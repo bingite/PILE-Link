@@ -26,24 +26,36 @@
  * PILE-Link 改造说明：
  * 原实现基于 GPIO 逐位翻转（SW_CLOCK_CYCLE 等宏），本版本改用
  * ESP32-S31 SPI2 硬件外设（spi_acc_swd_write/read/xfer）产生 SWCLK/SWDIO
- * 时序，位序转换由 spi_acceleration 模块的查表法完成。
+ * 时序；SPI 配置为硬件 LSB-first，直接按 SWD 位序收发。
  * SWDIO 方向切换由 RX 设备 CS 引脚（GPIO11 缓冲器使能）在传输期间
  * 硬件自动控制，无需软件干预。
+ *
+ * RX 采样对齐按 SWD 实际时钟频率切换：
+ *  - <16MHz：延迟采样对齐（等效 turnaround=0，ACK 位于第 0~2 位，数据从第 3 位开始）；
+ *  - >=16MHz：标准 mode-0 对齐（turnaround=1，ACK 位于第 1~3 位，数据从第 4 位开始）。
  *
  *---------------------------------------------------------------------------*/
 
 #include "DAP_config.h"
 #include "DAP.h"
 #include "spi_acceleration.h"
+#include <esp_attr.h>
 #include <esp_log.h>
 
-/* 临时诊断日志开关：定位连接失败后置 0 移除 */
-#define SWD_SPI_DEBUG 1
+/* 调试日志编译开关：热路径默认关闭 */
+#define SWD_SPI_DEBUG 0
 #if SWD_SPI_DEBUG
 #define SWD_DBG(fmt, ...) ESP_LOGI("swd_dbg", fmt, ##__VA_ARGS__)
 #else
 #define SWD_DBG(fmt, ...)
 #endif
+
+/* 16 项 SWD 请求包查找表：索引为 APnDP | RnW | A2 | A3（request & 0x0F）
+ * 已含 Start=1、Parity、Stop=0、Park=1，LSB 先发 */
+static const DRAM_ATTR uint8_t swd_spi_request_packet[16] = {
+  0x81, 0xA3, 0xA5, 0x87, 0xA9, 0x8B, 0x8D, 0xAF,
+  0xB1, 0x93, 0x95, 0xB7, 0x99, 0xBB, 0xBD, 0x9F,
+};
 
 
 // Generate SWJ Sequence
@@ -52,9 +64,19 @@
 //   return: none
 #if ((DAP_SWD != 0) || (DAP_JTAG != 0))
 void SWJ_Sequence (uint32_t count, const uint8_t *data) {
+  if (DAP_Data.debug_port == DAP_PORT_JTAG) {
+    /* JTAG 模式：序列位作用于 TMS（TCK 由 SPI2 主机产生，
+     * TMS 由 SPI3 从机随 TCK 同步移位输出），TDI 保持 0 */
+    while (count > 0U) {
+      uint32_t n = (count > JTAG_SPI_MAX_BITS) ? JTAG_SPI_MAX_BITS : count;
+      (void)spi_acc_jtag_xfer(n, data, NULL, NULL);
+      data += (n + 7U) / 8U;
+      count -= n;
+    }
+    return;
+  }
   /* 按最大 512 位（64 字节 DMA 上限）分块，经 SPI 发送
-   * 位序：SWD LSB 先发，查表反转在 spi_acc_swd_write 内部完成 */
-  SWD_DBG("SWJ_Sequence count=%u", count);
+   * 位序：SWD LSB 先发，SPI 硬件按 LSB-first 直接移位输出 */
   while (count > 0U) {
     uint32_t n = (count > SWD_SPI_MAX_BITS) ? SWD_SPI_MAX_BITS : count;
     spi_acc_swd_write(n, data);
@@ -87,7 +109,6 @@ void SWD_Sequence (uint32_t info, const uint8_t *swdo, uint8_t *swdi) {
     /* 输出序列：TX 设备主机驱动方向 */
     spi_acc_swd_write(n, swdo);
   }
-  SWD_DBG("SWD_turnaround=%u", n);
 }
 #endif
 
@@ -99,104 +120,72 @@ void SWD_Sequence (uint32_t info, const uint8_t *swdo, uint8_t *swdi) {
 //   request: A[3:2] RnW APnDP
 //   data:    DATA[31:0]
 //   return:  ACK[2:0]
-uint8_t  SWD_Transfer(uint32_t request, uint32_t *data) {
-  uint8_t  tx_buf[8];                       /* 发送组包缓冲区（LSB 先发格式） */
-  uint8_t  rx_buf[8];                       /* 接收解包缓冲区（LSB 先发格式） */
+uint8_t IRAM_ATTR SWD_Transfer(uint32_t request, uint32_t *data) {
   uint32_t ack;                             /* ACK[2:0] 应答 */
   uint32_t val = 0U;                        /* 数据暂存 */
   uint32_t parity;                          /* 奇偶校验值 */
-  uint32_t cnt;                             /* 循环计数 */
-  uint64_t dstream=0;                         /* 数据阶段接收位流 */
-  //SWD_DBG("turnaround=%u", DAP_Data.swd_conf.turnaround);
-  /* ---- 组包 8 位请求：Start(1) + APnDP + RnW + A2 + A3 + Parity + Stop(0) + Park(1)
-   *      LSB 先发，故 Start 位于 bit0 ---- */
-  parity = ((request >> 0) + (request >> 1) + (request >> 2) + (request >> 3)) & 1U;
-  tx_buf[0] = (uint8_t)(0x01U                            /* Start Bit */
-              | ((request & 0x0FU) << 1)                 /* APnDP/RnW/A2/A3 */
-              | (parity << 5)                            /* Parity Bit */
-              | (1U << 7));                              /* Park Bit（Stop=0 隐含） */
-  /* ---- 阶段1：发送 8 位请求（TX 设备，主机驱动方向，全局拍 0~7） ---- */
-  spi_acc_swd_write(8U, tx_buf);
+  uint64_t rx_bits = 0U;                    /* 接收位流（bit0 为最早采样位） */
+  uint32_t ack_shift = spi_acc_swd_use_standard_alignment() ? 1U : 0U;
 
-  if (request & DAP_TRANSFER_RnW){
-    spi_acc_swd_read((3+32+1+2), rx_buf);
-    //SWD_DBG("rd = 0x%02X ; rx_buf=0x%02X 0x%02X 0x%02X 0x%02X 0x%02X",(unsigned)request, (unsigned)rx_buf[0],(unsigned)rx_buf[1],(unsigned)rx_buf[2],(unsigned)rx_buf[3],(unsigned)rx_buf[4]);
-    ack = (rx_buf[0]) & 0x07U;
-    //SWD_DBG("ack=%u", (unsigned)ack);
-    dstream |= (uint64_t)rx_buf[0] >> 3;              /* 首字节:丢掉 ACK 3 位 */
-    for (uint32_t i = 1U; i < 5U; i++) {
-        dstream |= (uint64_t)rx_buf[i] << (8U * i - 3);
-    }
-      val = (uint32_t)dstream;              /* 32 位数据 */
-      parity = __builtin_popcount(val);     /* 数据位 1 的个数 */
-      if ((parity ^ (uint32_t)((dstream >> 32U) & 1U)) & 1U) {
+  /* ---- 阶段1：发送 8 位请求（查表，TX 设备主机驱动方向） ---- */
+  spi_acc_swd_write_bits(8U, swd_spi_request_packet[request & 0x0FU]);
+
+  if (request & DAP_TRANSFER_RnW) {
+    /* 阶段2：先只读 ACK 段（5 拍 = turnaround + 3 位 ACK + 1~2 拍尾部/数据前缀）
+     * 标准对齐：bit0 turnaround、bit1~3 ACK、bit4 为尾部或数据 bit0；
+     * 延迟对齐：bit0~2 ACK、bit3~4 为尾部或数据 bit0~1。
+     * WAIT/FAULT 时不能继续补数据阶段时钟，否则目标会把多余时钟当作新请求。 */
+    spi_acc_swd_read_bits(5U, &rx_bits);
+    ack = (uint32_t)((rx_bits >> ack_shift) & 0x07U);
+    if (ack == DAP_TRANSFER_OK) {
+      /* 阶段3：仅 ACK=OK 时读取剩余 33 拍（数据剩余位 + 奇偶 + 尾部） */
+      uint64_t rx_tail = 0U;
+      uint32_t prefix_bits = 2U - ack_shift;  /* 标准对齐 1 位，延迟对齐 2 位 */
+      uint32_t prefix_mask = (1U << prefix_bits) - 1U;
+      uint32_t prefix = (uint32_t)(rx_bits >> (ack_shift + 3U)) & prefix_mask;
+
+      spi_acc_swd_read_bits(33U, &rx_tail);
+      val = prefix | ((uint32_t)rx_tail << prefix_bits);
+      parity = __builtin_popcount(val) & 1U;
+      uint32_t rx_parity = (uint32_t)((rx_tail >> (32U - prefix_bits)) & 1U);
+      if ((parity ^ rx_parity) & 1U) {
         ack = DAP_TRANSFER_ERROR;           /* 奇偶校验失败 */
-      }
-      if (data) {
+      } else if (data) {
         *data = val;
       }
-    //SWD_DBG("val=0x%08X ", (unsigned)val);
-  }
-  else{
-    spi_acc_swd_read(5, rx_buf);
-    //SWD_DBG("rd = 0x%02X ; rx_buf=0x%02X",(unsigned)request, (unsigned)rx_buf[0]);
-    ack = (rx_buf[0]) & 0x07U;
-    //SWD_DBG("ack=%u", (unsigned)ack);
-    if (ack == DAP_TRANSFER_OK) {
-      /* OK 应答：继续数据相位 */
-      val = *data;
-      parity = __builtin_popcount(val) & 1U; /* 偶校验位 */
-      uint64_t frame = (uint64_t)val | ((uint64_t)parity << 32);
-      tx_buf[0] = (uint8_t)(frame & 0xFFU);  /* LSB 先发：低字节在前 */
-      tx_buf[1] = (uint8_t)((frame >> 8) & 0xFFU);
-      tx_buf[2] = (uint8_t)((frame >> 16) & 0xFFU);
-      tx_buf[3] = (uint8_t)((frame >> 24) & 0xFFU);
-      tx_buf[4] = (uint8_t)((frame >> 32) & 0xFFU);
-      //SWD_DBG("wr val=0x%08X ", (unsigned)val);
-      spi_acc_swd_write(33, tx_buf);
-    }
-    else if ((ack == DAP_TRANSFER_WAIT) || (ack == DAP_TRANSFER_FAULT)){
+    } else if ((ack == DAP_TRANSFER_WAIT) || (ack == DAP_TRANSFER_FAULT)) {
       if (DAP_Data.swd_conf.data_phase) {
-        tx_buf[0] = 0x00U;
-        tx_buf[1] = 0x00U;
-        tx_buf[2] = 0x00U;
-        tx_buf[3] = 0x00U;
-        tx_buf[4] = 0x00U;
-        //SWD_DBG("wr val=0x%08X ", (unsigned)val);
-        spi_acc_swd_write(33, tx_buf);
+        uint64_t discard = 0U;
+        spi_acc_swd_read_bits(33U, &discard);
       }
     }
-
-
-  }
-  
-  if (ack == DAP_TRANSFER_OK) {
-    if (request & DAP_TRANSFER_TIMESTAMP) {                                     
-      DAP_Data.timestamp = TIMESTAMP_GET();                                     
-    }  
-    /* Idle cycles：发送 idle_cycles 个 SWDIO=0 的时钟周期（按 64 位分片） */
-    cnt = 3;//DAP_Data.transfer.idle_cycles;
-    while (cnt > 0U) {
-      uint32_t n = (cnt > 64U) ? 64U : cnt;
-      tx_buf[0] = 0x00U;
-      tx_buf[1] = 0x00U;
-      tx_buf[2] = 0x00U;
-      tx_buf[3] = 0x00U;
-      tx_buf[4] = 0x00U;
-      tx_buf[5] = 0x00U;
-      tx_buf[6] = 0x00U;
-      tx_buf[7] = 0x00U;
-      spi_acc_swd_write(n, tx_buf);
-      cnt -= n;
+  } else {
+    /* 写请求：先读 3 位 ACK（含可能的 1 位 turnaround） */
+    spi_acc_swd_read_bits(5U, &rx_bits);
+    ack = (uint32_t)((rx_bits >> ack_shift) & 0x07U);
+    if (ack == DAP_TRANSFER_OK) {
+      /* OK 应答：按固定 33 位数据+奇偶帧发送（保留既有 3 拍尾部） */
+      val = *data;
+      parity = __builtin_popcount(val) & 1U;
+      uint64_t frame = (uint64_t)val | ((uint64_t)parity << 32U);
+      spi_acc_swd_write_bits((33U + 3U), frame);
+    } else if ((ack == DAP_TRANSFER_WAIT) || (ack == DAP_TRANSFER_FAULT)) {
+      if (DAP_Data.swd_conf.data_phase) {
+        spi_acc_swd_write_bits(33U, 0U);
+      }
     }
   }
-  else if (ack == 7 ){
 
-    //SWD_DBG("err");
-    spi_acc_swd_read(33, rx_buf);
-
+  if (ack == DAP_TRANSFER_OK) {
+    if (request & DAP_TRANSFER_TIMESTAMP) {
+      DAP_Data.timestamp = TIMESTAMP_GET();
+    }
+  } else if (ack == 7U) {
+    /* 协议错误：补 33 个目标时钟后返回错误 */
+    uint64_t discard = 0U;
+    spi_acc_swd_read_bits(33U, &discard);
   }
-  return ((uint8_t)ack);
+  return (uint8_t)ack;
 }
 
 

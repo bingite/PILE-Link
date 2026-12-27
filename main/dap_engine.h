@@ -1,6 +1,6 @@
 /**
  * @file dap_engine.h
- * @brief 探针端 DAP 引擎（从链路层取 DAP_REQ -> DAP_ProcessCommand -> 回 DAP_RESP）
+ * @brief 探针端 DAP 引擎（从链路层取 DAP_REQ -> DAP_ExecuteCommand -> 回 DAP_RESP）
  *
  * 桥接器不执行本模块。探针在本地执行 CMSIS-DAP 命令，SWD/JTAG 时序由探针
  * 直接产生，与无线链路的延迟和抖动无关。

@@ -15,6 +15,8 @@
 #include "esp_now.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "nvs.h"
 #include "sdkconfig.h"
 
@@ -57,6 +59,18 @@ static volatile bool s_tx_ok;
 static volatile int64_t s_last_rx_us;
 /** @brief 最近一帧的 RSSI，单位 dBm */
 static volatile int8_t s_rssi;
+/** @brief 无线收发事件唤醒的任务句柄（主循环，可为 NULL） */
+static TaskHandle_t s_wake_task;
+
+/**
+ * @brief 在 Wi-Fi 任务上下文唤醒主循环，缩短无线收发结果的轮询延迟
+ */
+static void wl_wake_main(void)
+{
+    if (s_wake_task != NULL) {
+        (void)xTaskNotifyGive(s_wake_task);
+    }
+}
 
 /**
  * @brief 从 NVS 读取一个 u8 键
@@ -107,6 +121,9 @@ static void wl_recv_callback(const esp_now_recv_info_t *recv_info,
 
     chry_ringbuffer_write(&s_rx_ring, rec_hdr, sizeof(rec_hdr));
     chry_ringbuffer_write(&s_rx_ring, (void *)data_ptr, (uint32_t)data_len);
+
+    /* 立即唤醒主循环处理新帧，不必等满 1 tick 轮询 */
+    wl_wake_main();
 }
 
 /**
@@ -120,6 +137,9 @@ static void wl_send_callback(const esp_now_send_info_t *tx_info, esp_now_send_st
     (void)tx_info;
     s_tx_ok = (status == ESP_NOW_SEND_SUCCESS);
     s_tx_in_flight = false;
+
+    /* 立即唤醒主循环处理发送结果/推进协议状态机 */
+    wl_wake_main();
 }
 
 /**
@@ -216,6 +236,11 @@ static esp_err_t wl_start(void)
              (s_role == PILE_ROLE_BRIDGE) ? "bridge" : "probe", s_channel,
              s_peer_set ? "set" : "none");
     return ESP_OK;
+}
+
+void wireless_link_set_wake_task(TaskHandle_t task)
+{
+    s_wake_task = task;
 }
 
 bool wireless_link_is_bridge(void)

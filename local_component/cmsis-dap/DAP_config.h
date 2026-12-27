@@ -75,7 +75,7 @@ This information includes:
 
 /// Indicate that JTAG communication mode is available at the Debug Port.
 /// This information is returned by the command \ref DAP_Info as part of <b>Capabilities</b>.
-#define DAP_JTAG 0 ///< JTAG Mode: 1 = available, 0 = not available.
+#define DAP_JTAG 1 ///< JTAG Mode: 1 = available, 0 = not available.
 
 /// Configure maximum number of JTAG devices on the scan chain connected to the Debug Access Port.
 /// This setting impacts the RAM requirements of the Debug Unit. Valid range is 1 .. 255.
@@ -83,7 +83,7 @@ This information includes:
 
 /// Default communication mode on the Debug Access Port.
 /// Used for the command \ref DAP_Connect when Port Default mode is selected.
-#define DAP_DEFAULT_PORT 1U ///< Default JTAG/SWJ Port Mode: 1 = SWD, 2 = JTAG.
+#define DAP_DEFAULT_PORT 2U ///< Default JTAG/SWJ Port Mode: 1 = SWD, 2 = JTAG.
 
 /// Default communication speed on the Debug Access Port for SWD and JTAG mode.
 /// Used to initialize the default SWD/JTAG clock frequency.
@@ -461,6 +461,10 @@ called prior \ref PIN_SWDIO_OUT function calls.
 */
 __STATIC_FORCEINLINE void PIN_SWDIO_OUT_ENABLE(void)
 {
+    /* SPI 模式下 SWDIO 方向由 RX 设备 CS 硬件自动切换，禁止再写 GPIO 引脚 */
+    if (spi_acc_swd_is_active() || spi_acc_jtag_is_active()) {
+        return;
+    }
     /* 使能 TMS/SWDIO_T 输出缓冲器（GPIO11 高），电平从 GPIO12 推向目标板 */
     gpio_ll_set_level(&GPIO, DAP_PIN_BUF_EN, 1U);
     gpio_ll_output_enable(&GPIO, DAP_PIN_SWDIO_TMS);
@@ -472,6 +476,10 @@ called prior \ref PIN_SWDIO_IN function calls.
 */
 __STATIC_FORCEINLINE void PIN_SWDIO_OUT_DISABLE(void)
 {
+    /* SPI 模式下 SWDIO 方向由 RX 设备 CS 硬件自动切换，禁止再写 GPIO 引脚 */
+    if (spi_acc_swd_is_active() || spi_acc_jtag_is_active()) {
+        return;
+    }
     /* 关闭输出缓冲器（GPIO11 低）：GPIO12 与目标侧隔离，目标可驱动 SWDIO，
      * 回读电平经 GPIO14（SWDIO_R）采样 */
     gpio_ll_set_level(&GPIO, DAP_PIN_BUF_EN, 0U);

@@ -1,12 +1,14 @@
 version: "1.0.0"
 
 dependencies:
-  idf: "==6.1.0"
+  idf: ">=6.1.0"
   cherry-embedded/cherryusb:
     version: "==1.6.1"
   cherryrb:
     path: ../local_component/cherryrb
   cmsis-dap:
     path: ../local_component/cmsis-dap
+  ftdi-mpsse:
+    path: ../local_component/ftdi-mpsse
   spi_acceleration:
     path: ../local_component/spi_acceleration

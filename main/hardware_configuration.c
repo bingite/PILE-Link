@@ -209,10 +209,10 @@ void hardware_init(void)
     ESP_ERROR_CHECK(adc_oneshot_config_channel(s_adc_handle, s_adc_channel, &chan_cfg));
 
 
-    ESP_ERROR_CHECK(example_adc_calibration_init(ADC_UNIT_1, adc_channel ,ADC_ATTEN_DB_0,
-                                                           &adc1_cali_chan0_handle));
-
-
+    /* 校准为可选功能，失败时 hw_target_voltage_measure() 使用线性近似，不能 abort */
+    // ESP_ERROR_CHECK(example_adc_calibration_init(ADC_UNIT_1, adc_channel ,ADC_ATTEN_DB_0,
+    //                                                        &adc1_cali_chan0_handle));
+    
     /* ---- 恢复已保存的目标电压 ---- */
     s_target_voltage_mv = voltage_nvs_load();
     dac_output_update(s_target_voltage_mv);

@@ -67,15 +67,6 @@ static uint8_t jtag_tdo_buf[JTAG_FRAME_BYTES];
 static uint32_t jtag_frame_bits;
 
 /**
- * @brief TMS 全 1 常数帧（JTAG_Sequence 的 TMS 置位块使用，
- *        8 字节覆盖最长 64 位块，仅低 n 位有效）
- */
-static const uint8_t jtag_tms_ones[8] = {
-    0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU
-};
-
-
-/**
  * @brief 重置 JTAG 组帧上下文（清空当前帧位计数）
  */
 static void jtag_frame_begin(void)
@@ -271,11 +262,11 @@ uint8_t JTAG_Transfer (uint32_t request, uint32_t *data) {
       /* 无 bypass after 时 D31 采样与 Exit1-DR 重合 */
       jtag_put((n == 31U) && (bypass_after == 0U), 1U);
     }
-    for (n = bypass_after; n; n--) {
+    for (n = bypass_after; n > 1U; n--) {
       jtag_put(0U, 1U);                       /* Bypass after data */
     }
     if (bypass_after) {
-      jtag_put(1U, 1U);                       /* Exit1-DR */
+      jtag_put(1U, 1U);                       /* Bypass & Exit1-DR */
     }
     jtag_frame_flush(true);
     val = jtag_tdo_word();
@@ -290,11 +281,11 @@ uint8_t JTAG_Transfer (uint32_t request, uint32_t *data) {
       jtag_put((n == 1U) && (bypass_after == 0U), val & 1U);
       val >>= 1;
     }
-    for (n = bypass_after; n; n--) {
+    for (n = bypass_after; n > 1U; n--) {
       jtag_put(0U, 1U);                       /* Bypass after data */
     }
     if (bypass_after) {
-      jtag_put(1U, 1U);                       /* Exit1-DR */
+      jtag_put(1U, 1U);                       /* Bypass & Exit1-DR */
     }
   }
 
@@ -319,6 +310,7 @@ uint8_t JTAG_Transfer (uint32_t request, uint32_t *data) {
 // IDCODE 采样（LSB 先发，最后一位与 Exit1-DR 重合）+ Update-DR / Idle。
 uint32_t JTAG_ReadIDCode (void) {
   uint32_t n;
+  uint32_t val = 0U;
   uint32_t index = DAP_Data.jtag_dev.index;
 
   jtag_frame_begin();
@@ -336,7 +328,11 @@ uint32_t JTAG_ReadIDCode (void) {
   jtag_put(0U, 1U);                           /* Idle */
   jtag_frame_flush(true);
 
-  return jtag_tdo_word();
+  /* SPI 帧会同时采样前导（Select/Capture/Shift）与旁路位，需跳过 3+index 位 */
+  for (n = 0U; n < 32U; n++) {
+    val |= (jtag_tdo_get(3U + index + n) << n);
+  }
+  return val;
 }
 
 
@@ -367,11 +363,11 @@ void JTAG_WriteAbort (uint32_t data) {
     jtag_put((n == 1U) && (bypass_after == 0U), data & 1U);
     data >>= 1;
   }
-  for (n = bypass_after; n; n--) {
+  for (n = bypass_after; n > 1U; n--) {
     jtag_put(0U, 1U);                         /* Bypass after data */
   }
   if (bypass_after) {
-    jtag_put(1U, 1U);                         /* Exit1-DR */
+    jtag_put(1U, 1U);                         /* Bypass & Exit1-DR */
   }
   jtag_put(1U, 1U);                           /* Update-DR */
   jtag_put(0U, 1U);                           /* Idle */

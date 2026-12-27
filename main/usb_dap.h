@@ -12,6 +12,8 @@
 
 #include <stdint.h>
 
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "usbd_core.h"
 
 /** @brief CMSIS-DAP IN 端点（bulk） */
@@ -42,7 +44,7 @@ void usb_dap_start_read(uint8_t busid);
 /**
  * @brief DAP 命令轮询处理（主循环中调用）
  *
- * 从环形缓冲取出一条 DAP 命令，调用 DAP_ProcessCommand 并回传响应。
+ * 从环形缓冲取出一条 DAP 命令，调用 DAP_ExecuteCommand 并回传响应。
  */
 void usb_dap_handle(void);
 
@@ -58,6 +60,16 @@ void usb_dap_wireless_resp(const uint8_t *data_ptr, uint16_t data_len);
  * @brief 清除无线模式的在途请求状态（关闭无线模式时调用）
  */
 void usb_dap_wireless_reset(void);
+
+/**
+ * @brief 设置 DAP OUT / IN 中断唤醒的任务
+ *
+ * 主循环通过任务通知等待 DAP 命令到达与响应发送完成，取代固定 1 tick 轮询；
+ * 必须在 USB 开始接收前调用。
+ *
+ * @param task 需要唤醒的任务句柄（NULL 表示不唤醒）
+ */
+void usb_dap_set_wake_task(TaskHandle_t task);
 
 /**
  * @brief USB 复位事件时清理 DAP 接口状态

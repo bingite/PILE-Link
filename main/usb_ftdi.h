@@ -1,6 +1,6 @@
 /**
  * @file usb_ftdi.h
- * @brief FT2232H JTAG 接口（FTDI 协议 + MPSSE，接口 0）
+ * @brief FT2232H JTAG 接口 USB 胶水层（MPSSE 核心在 ftdi-mpsse 组件）
  *
  * FT2232 模式下模拟 FTDI FT2232H 的 MPSSE 通道（接口 0，class 0xFF/0xFF/0xFF），
  * 上位机通过标准 FTDI D2XX/FTDI 驱动或 libftdi 进行 JTAG 操作。

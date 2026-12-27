@@ -303,12 +303,15 @@ static uint32_t DAP_ResetTarget(uint8_t *response) {
 //   response: pointer to response data
 //   return:   number of bytes in response (lower 16 bits)
 //             number of bytes in request (upper 16 bits)
+static uint32_t s_swj_pin_shadow = (1U << DAP_SWJ_SWCLK_TCK) | (1U << DAP_SWJ_SWDIO_TMS);
+
 static uint32_t DAP_SWJ_Pins(const uint8_t *request, uint8_t *response) {
 #if ((DAP_SWD != 0) || (DAP_JTAG != 0))
   uint32_t value;
   uint32_t select;
   uint32_t wait;
   uint32_t timestamp;
+  bool spi_active;
 
   value  = (uint32_t) *(request+0);
   select = (uint32_t) *(request+1);
@@ -316,19 +319,36 @@ static uint32_t DAP_SWJ_Pins(const uint8_t *request, uint8_t *response) {
            (uint32_t)(*(request+3) <<  8) |
            (uint32_t)(*(request+4) << 16) |
            (uint32_t)(*(request+5) << 24);
+  spi_active = spi_acc_swd_is_active() || spi_acc_jtag_is_active();
 
   if ((select & (1U << DAP_SWJ_SWCLK_TCK)) != 0U) {
     if ((value & (1U << DAP_SWJ_SWCLK_TCK)) != 0U) {
-      PIN_SWCLK_TCK_SET();
+      s_swj_pin_shadow |= (1U << DAP_SWJ_SWCLK_TCK);
     } else {
-      PIN_SWCLK_TCK_CLR();
+      s_swj_pin_shadow &= ~(1U << DAP_SWJ_SWCLK_TCK);
+    }
+    /* SPI 接管 SWCLK 后由硬件产生时钟，不再直接操作 GPIO */
+    if (!spi_active) {
+      if ((value & (1U << DAP_SWJ_SWCLK_TCK)) != 0U) {
+        PIN_SWCLK_TCK_SET();
+      } else {
+        PIN_SWCLK_TCK_CLR();
+      }
     }
   }
   if ((select & (1U << DAP_SWJ_SWDIO_TMS)) != 0U) {
     if ((value & (1U << DAP_SWJ_SWDIO_TMS)) != 0U) {
-      PIN_SWDIO_TMS_SET();
+      s_swj_pin_shadow |= (1U << DAP_SWJ_SWDIO_TMS);
     } else {
-      PIN_SWDIO_TMS_CLR();
+      s_swj_pin_shadow &= ~(1U << DAP_SWJ_SWDIO_TMS);
+    }
+    /* SPI 接管 SWDIO 后方向与电平由 SPI 外设控制，不再直接操作 GPIO */
+    if (!spi_active) {
+      if ((value & (1U << DAP_SWJ_SWDIO_TMS)) != 0U) {
+        PIN_SWDIO_TMS_SET();
+      } else {
+        PIN_SWDIO_TMS_CLR();
+      }
     }
   }
   if ((select & (1U << DAP_SWJ_TDI)) != 0U) {
@@ -357,27 +377,22 @@ static uint32_t DAP_SWJ_Pins(const uint8_t *request, uint8_t *response) {
     timestamp = TIMESTAMP_GET();
     do {
       if ((select & (1U << DAP_SWJ_SWCLK_TCK)) != 0U) {
-        if ((value >> DAP_SWJ_SWCLK_TCK) ^ PIN_SWCLK_TCK_IN()) {
+        uint32_t cur = spi_active ? ((s_swj_pin_shadow >> DAP_SWJ_SWCLK_TCK) & 1U)
+                                  : PIN_SWCLK_TCK_IN();
+        if (((value >> DAP_SWJ_SWCLK_TCK) & 1U) != cur) {
           continue;
         }
       }
       if ((select & (1U << DAP_SWJ_SWDIO_TMS)) != 0U) {
-        if ((value >> DAP_SWJ_SWDIO_TMS) ^ PIN_SWDIO_TMS_IN()) {
+        uint32_t cur = spi_active ? ((s_swj_pin_shadow >> DAP_SWJ_SWDIO_TMS) & 1U)
+                                  : PIN_SWDIO_TMS_IN();
+        if (((value >> DAP_SWJ_SWDIO_TMS) & 1U) != cur) {
           continue;
         }
       }
-      if ((select & (1U << DAP_SWJ_TDI)) != 0U) {
-        if ((value >> DAP_SWJ_TDI) ^ PIN_TDI_IN()) {
-          continue;
-        }
-      }
-      if ((select & (1U << DAP_SWJ_nTRST)) != 0U) {
-        if ((value >> DAP_SWJ_nTRST) ^ PIN_nTRST_IN()) {
-          continue;
-        }
-      }
+      /* TDI 与 nTRST 未连接（PIN_*_IN 恒 0），不参与等待匹配，避免无意义空转到超时 */
       if ((select & (1U << DAP_SWJ_nRESET)) != 0U) {
-        if ((value >> DAP_SWJ_nRESET) ^ PIN_nRESET_IN()) {
+        if (((value >> DAP_SWJ_nRESET) & 1U) != PIN_nRESET_IN()) {
           continue;
         }
       }
@@ -385,12 +400,21 @@ static uint32_t DAP_SWJ_Pins(const uint8_t *request, uint8_t *response) {
     } while ((TIMESTAMP_GET() - timestamp) < wait);
   }
 
-  value = (PIN_SWCLK_TCK_IN() << DAP_SWJ_SWCLK_TCK) |
-          (PIN_SWDIO_TMS_IN() << DAP_SWJ_SWDIO_TMS) |
-          (PIN_TDI_IN()       << DAP_SWJ_TDI)       |
-          (PIN_TDO_IN()       << DAP_SWJ_TDO)       |
-          (PIN_nTRST_IN()     << DAP_SWJ_nTRST)     |
-          (PIN_nRESET_IN()    << DAP_SWJ_nRESET);
+  if (spi_active) {
+    /* SPI 模式下 SWCLK/SWDIO 由外设接管，返回影子电平；其余引脚按实际回读 */
+    value = ((s_swj_pin_shadow & ((1U << DAP_SWJ_SWCLK_TCK) | (1U << DAP_SWJ_SWDIO_TMS))) |
+             (PIN_TDI_IN()       << DAP_SWJ_TDI)       |
+             (PIN_TDO_IN()       << DAP_SWJ_TDO)       |
+             (PIN_nTRST_IN()     << DAP_SWJ_nTRST)     |
+             (PIN_nRESET_IN()    << DAP_SWJ_nRESET));
+  } else {
+    value = (PIN_SWCLK_TCK_IN() << DAP_SWJ_SWCLK_TCK) |
+            (PIN_SWDIO_TMS_IN() << DAP_SWJ_SWDIO_TMS) |
+            (PIN_TDI_IN()       << DAP_SWJ_TDI)       |
+            (PIN_TDO_IN()       << DAP_SWJ_TDO)       |
+            (PIN_nTRST_IN()     << DAP_SWJ_nTRST)     |
+            (PIN_nRESET_IN()    << DAP_SWJ_nRESET);
+  }
 
   *response = (uint8_t)value;
 #else

@@ -19,6 +19,8 @@
 #include <stdint.h>
 
 #include "esp_err.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 /** @brief 设备角色：桥接器（上电时 USB 已被枚举） */
 #define PILE_ROLE_BRIDGE 0U
@@ -38,6 +40,16 @@
 #define WIRELESS_STATE_CONNECTING 0x02
 /** @brief 链路状态：已连接 */
 #define WIRELESS_STATE_CONNECTED 0x03
+
+/**
+ * @brief 设置无线收发事件唤醒的任务
+ *
+ * ESP-NOW 接收/发送回调在 Wi-Fi 任务上下文调用本接口记录的任务通知，
+ * 使主循环在帧到达或发送完成时立即处理，无需等满 1 tick 轮询。
+ *
+ * @param task 需要唤醒的任务句柄（NULL 表示不唤醒）
+ */
+void wireless_link_set_wake_task(TaskHandle_t task);
 
 /**
  * @brief 判断当前设备的角色是否为桥接器

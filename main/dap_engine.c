@@ -61,7 +61,11 @@ void dap_engine_handle(void)
     if (!wireless_link_is_ready()) {
         return;
     }
-    /* 低 16 位为响应长度 */
-    resp_len = DAP_ProcessCommand(s_req_buf, s_resp_buf) & 0xFFFFU;
+    /* 低 16 位为响应长度；使用 DAP_ExecuteCommand 以支持打包命令（0x7F） */
+    resp_len = (uint32_t)DAP_ExecuteCommand(s_req_buf, s_resp_buf) & 0xFFFFU;
+    if ((resp_len == 0U) || (resp_len > DAP_PACKET_SIZE)) {
+        s_resp_buf[0] = DAP_ERROR;
+        resp_len = 1U;
+    }
     (void)wireless_proto_send(WIRELESS_FRAME_DAP_RESP, s_resp_buf, (uint16_t)resp_len);
 }

@@ -18,10 +18,16 @@ dependencies:
       path: local_component/cmsis-dap
       type: local
     version: '*'
+  ftdi-mpsse:
+    dependencies: []
+    source:
+      path: local_component/ftdi-mpsse
+      type: local
+    version: '*'
   idf:
     source:
       type: idf
-    version: 6.1.0
+    version: 6.1.1
   spi_acceleration:
     dependencies: []
     source:
@@ -32,8 +38,9 @@ direct_dependencies:
 - cherry-embedded/cherryusb
 - cherryrb
 - cmsis-dap
+- ftdi-mpsse
 - idf
 - spi_acceleration
-manifest_hash: 7348ade54d1cac0e93f0803e43d479319657443e4e4e87c87437006ec75091ce
+manifest_hash: 7e9e8faa02a743e85a6801b6f33d3a786c5d432d839c298a8c86f60ed6a504d0
 target: esp32s31
 version: 3.0.0

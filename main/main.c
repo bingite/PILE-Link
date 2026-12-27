@@ -12,12 +12,15 @@
 
 #include "esp_err.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
 
 #include "hardware_configuration.h"
 #include "modes.h"
+#include "usb_dap.h"
+#include "wireless_link.h"
 
 static const char *TAG = "main";
 
@@ -45,14 +48,37 @@ void app_main(void)
              PILE_FW_VERSION & 0xFFFFU);
 
     hardware_init();
+    usb_dap_set_wake_task(xTaskGetCurrentTaskHandle());
+    wireless_link_set_wake_task(xTaskGetCurrentTaskHandle());
     mode_init(0);
 
-    int heartbeat = 0;
+    int64_t next_heartbeat_us = esp_timer_get_time() + 1000000;
+    int64_t last_idle_us = esp_timer_get_time();
     while (1) {
+        int64_t wait_start_us;
+        int64_t now_us;
+        uint32_t notified;
+
         mode_task();
-        vTaskDelay(1); /* 让出 CPU；配合 CONFIG_FREERTOS_HZ=1000 提供约 1ms 轮询周期 */
-        if (++heartbeat >= 1000) { /* 约 1s 翻转一次 RUN LED 心跳 */
-            heartbeat = 0;
+        /* 等待 DAP OUT/IN 中断或无线事件唤醒；超时 1 tick 保底，
+         * 保证 CDC、配置接口、无线协议轮询和心跳照常运行 */
+        wait_start_us = esp_timer_get_time();
+        notified = ulTaskNotifyTake(pdFALSE, 1);
+        now_us = esp_timer_get_time();
+
+        /* 高速连续收发时通知可能一直处于待处理状态，主循环会反复立即返回、
+         * 长期占用 CPU0 导致 IDLE0 无法运行喂任务看门狗。若已连续约 100 ms
+         * 没有发生有效阻塞，则主动让出 1 tick 给 IDLE0 复位看门狗 */
+        if ((notified == 0U) || ((now_us - wait_start_us) >= 500LL)) {
+            last_idle_us = now_us;
+        } else if ((now_us - last_idle_us) >= 100000LL) {
+            vTaskDelay(1);
+            now_us = esp_timer_get_time();
+            last_idle_us = now_us;
+        }
+
+        if (now_us >= next_heartbeat_us) { /* 约 1s 翻转一次 RUN LED 心跳 */
+            next_heartbeat_us = now_us + 1000000;
             hw_run_led_toggle();
         }
     }
